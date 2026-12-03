@@ -24,12 +24,16 @@ export interface LoginResult {
   error?: string
 }
 
-export type UserRole = 'superadmin' | 'unit_manager' | 'employee'
+export type UserRole = 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
 
 class AuthService {
   // Consistent superadmin check used across all methods
   private isSuperadminEmail(email?: string): boolean {
     return email === 'admin@sungaipenuh.com'
+  }
+
+  private isSuperadminKepegawaianEmail(email?: string): boolean {
+    return email === 'pegawai@sungaipenuh.com'
   }
 
   async signIn(email: string, password: string): Promise<LoginResult> {
@@ -76,9 +80,10 @@ class AuthService {
 
       // Consistent role detection
       const isSuper = this.isSuperadminEmail(authData.user.email)
-      const role = isSuper ? 'superadmin' : (employeeData?.role || authData.user.user_metadata?.role || 'employee')
+      const isSuperKepeg = this.isSuperadminKepegawaianEmail(authData.user.email)
+      const role = isSuper ? 'superadmin' : (isSuperKepeg ? 'superadmin_kepegawaian' : (employeeData?.role || authData.user.user_metadata?.role || 'employee'))
 
-      if (employeeData && !employeeData.is_active && !isSuper) {
+      if (employeeData && !employeeData.is_active && !isSuper && !isSuperKepeg) {
         await supabase.auth.signOut()
         return { success: false, error: 'Akun Anda tidak aktif' }
       }
@@ -135,7 +140,8 @@ class AuthService {
         .maybeSingle()
 
       const isSuper = this.isSuperadminEmail(session.user.email)
-      const role = isSuper ? 'superadmin' : (employeeData?.role || session.user.user_metadata?.role || 'employee')
+      const isSuperKepeg = this.isSuperadminKepegawaianEmail(session.user.email)
+      const role = isSuper ? 'superadmin' : (isSuperKepeg ? 'superadmin_kepegawaian' : (employeeData?.role || session.user.user_metadata?.role || 'employee'))
 
       return {
         id: session.user.id,
@@ -158,6 +164,7 @@ class AuthService {
       if (!user || user.id !== userId) return null
 
       if (this.isSuperadminEmail(user.email)) return 'superadmin'
+      if (this.isSuperadminKepegawaianEmail(user.email)) return 'superadmin_kepegawaian'
 
       const { data: employeeData } = await supabase
         .from('m_employees')
@@ -196,7 +203,8 @@ class AuthService {
         .maybeSingle()
 
       const isSuper = this.isSuperadminEmail(session.user.email)
-      const role = isSuper ? 'superadmin' : (employeeData?.role || session.user.user_metadata?.role || 'employee')
+      const isSuperKepeg = this.isSuperadminKepegawaianEmail(session.user.email)
+      const role = isSuper ? 'superadmin' : (isSuperKepeg ? 'superadmin_kepegawaian' : (employeeData?.role || session.user.user_metadata?.role || 'employee'))
 
       return {
         id: session.user.id,

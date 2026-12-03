@@ -225,6 +225,7 @@ export class DashboardService {
         .select('id, full_name, unit_id, role, m_units!unit_id(id, name, code)')
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
       if (error) {
         console.error('[DashboardService] getValidEmployees error:', error)

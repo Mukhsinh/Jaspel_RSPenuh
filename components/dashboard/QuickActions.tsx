@@ -14,7 +14,7 @@ interface QuickAction {
 }
 
 interface QuickActionsProps {
-  role: 'superadmin' | 'unit_manager' | 'employee'
+  role: 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
 }
 
 export function QuickActions({ role }: QuickActionsProps) {
@@ -28,6 +28,10 @@ export function QuickActions({ role }: QuickActionsProps) {
           { title: 'Import Data', description: 'Upload data bulk', icon: Upload, href: '/import' },
           { title: 'Export Laporan', description: 'Unduh laporan', icon: Download, href: '/reports' },
           { title: 'Konfigurasi', description: 'Atur sistem', icon: Settings, href: '/settings' },
+        ]
+      case 'superadmin_kepegawaian':
+        return [
+          { title: 'Data Pegawai', description: 'Kelola master pegawai', icon: Users, href: '/pegawai' },
         ]
       case 'unit_manager':
         return [

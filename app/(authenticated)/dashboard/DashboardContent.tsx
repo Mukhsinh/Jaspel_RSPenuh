@@ -17,7 +17,7 @@ import { UnitPerformanceTable } from '@/components/dashboard/UnitPerformanceTabl
 import { WorstPerformers } from '@/components/dashboard/WorstPerformers'
 import { QuickActions } from '@/components/dashboard/QuickActions'
 import { DashboardService } from '@/lib/services/dashboard.service'
-import { isSuperAdmin, isUnitManager } from '@/lib/auth-utils'
+import { isSuperAdmin, isSuperAdminKepegawaian, isPegawaiAdmin, isUnitManager } from '@/lib/auth-utils'
 import { getCachedUser } from '@/lib/supabase/auth-helper'
 import { getOrSetCache } from '@/lib/utils/server-cache'
 
@@ -56,16 +56,18 @@ export async function DashboardContent({
     let { data: employee, error } = employeeResult
 
     const superAdmin = isSuperAdmin(user as any)
+    const superAdminKepegawaian = isSuperAdminKepegawaian(user as any)
+    const hasSuperDashboardAccess = isPegawaiAdmin(user as any)
     const unitManager = isUnitManager(user as any)
 
     if (error || !employee) {
-      if (superAdmin) {
+      if (hasSuperDashboardAccess) {
         employee = {
           id: user.id,
-          full_name: user.user_metadata?.full_name || 'Super Administrator',
-          role: 'superadmin',
+          full_name: user.user_metadata?.full_name || (superAdminKepegawaian ? 'Superadmin Kepegawaian' : 'Super Administrator'),
+          role: superAdminKepegawaian ? 'superadmin_kepegawaian' : 'superadmin',
           unit_id: '0', // No specific unit
-          m_units: { name: 'Sistem Administrator' } as any
+          m_units: { name: superAdminKepegawaian ? 'Kepegawaian' : 'Sistem Administrator' } as any
         } as any
       } else {
         console.error('Employee fetch error:', error)
@@ -74,9 +76,9 @@ export async function DashboardContent({
     }
 
     // Use database role if defined, otherwise fallback to Auth metadata for superadmin detection
-    if (employee && !employee.role && superAdmin) {
-      employee.role = 'superadmin'
-      if (!employee.full_name) employee.full_name = 'Super Administrator'
+    if (employee && !employee.role && hasSuperDashboardAccess) {
+      employee.role = superAdminKepegawaian ? 'superadmin_kepegawaian' : 'superadmin'
+      if (!employee.full_name) employee.full_name = superAdminKepegawaian ? 'Superadmin Kepegawaian' : 'Super Administrator'
     }
 
     if (!employee) return null // Type guard for TS
@@ -100,9 +102,9 @@ export async function DashboardContent({
 
     const defaultPeriodKey = await DashboardService.getDefaultPeriodKey(supabase)
 
-    if (superAdmin || unitManager) {
+    if (hasSuperDashboardAccess || unitManager) {
       try {
-        if (superAdmin) {
+        if (hasSuperDashboardAccess) {
           units = await getOrSetCache('m_units:id_name_ordered', 5 * 60_000, async () => {
             const { data: unitsData } = await supabase.from('m_units').select('id, name').order('name')
             return unitsData || []
@@ -131,7 +133,7 @@ export async function DashboardContent({
         performanceTrend = performanceTrendData.status === 'fulfilled' ? performanceTrendData.value : []
         kpiDistribution = kpiDistributionData.status === 'fulfilled' ? kpiDistributionData.value : []
 
-        if (employee.role === 'superadmin') {
+        if (employee.role === 'superadmin' || employee.role === 'superadmin_kepegawaian') {
           const unitPerformanceRes = await DashboardService.getUnitPerformance(period, year)
           unitPerformance = unitPerformanceRes
         }
@@ -167,7 +169,7 @@ export async function DashboardContent({
             </p>
           </div>
 
-          {employee.role === 'superadmin' && (
+          {(employee.role === 'superadmin' || employee.role === 'superadmin_kepegawaian') && (
             <>
               <DashboardFilters
                 showUnitFilter={true}
@@ -227,7 +229,7 @@ export async function DashboardContent({
                 </div>
               </div>
 
-              <QuickActions role="superadmin" />
+              <QuickActions role={employee.role === 'superadmin_kepegawaian' ? 'superadmin_kepegawaian' : 'superadmin'} />
             </>
           )}
 

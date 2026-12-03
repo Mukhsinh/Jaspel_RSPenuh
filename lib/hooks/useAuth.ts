@@ -91,9 +91,14 @@ export function useAuth() {
       const userMeta = sessionUser.user_metadata || {}
 
       // OPTIMIZED: Consistent role detection with middleware
-      const rawRole = (userMeta.role || '').toString().toLowerCase()
+      const rawRole = (sessionUser.app_metadata?.role || userMeta.role || '').toString().toLowerCase()
       const isSuperEmail = sessionUser.email === 'admin@sungaipenuh.com'
-      let role = (isSuperEmail || rawRole === 'superadmin') ? 'superadmin' : (rawRole || 'employee') as Role
+      const isSuperKepegEmail = sessionUser.email === 'pegawai@sungaipenuh.com'
+      let role = (isSuperEmail || rawRole === 'superadmin')
+        ? 'superadmin'
+        : (isSuperKepegEmail || rawRole === 'superadmin_kepegawaian')
+          ? 'superadmin_kepegawaian'
+          : (rawRole || 'employee') as Role
 
       // Try to get employee data with timeout
       let fullName = sessionUser.user_metadata?.full_name || sessionUser.email
@@ -117,7 +122,7 @@ export function useAuth() {
           unitId = employeeData.unit_id
 
           // Re-verify role from employee record if not superadmin via email
-          if (!isSuperEmail) {
+          if (!isSuperEmail && !isSuperKepegEmail) {
             role = (employeeData.role || role) as Role
           }
         }

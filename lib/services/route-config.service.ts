@@ -11,7 +11,7 @@ export const routeConfigs: RouteConfig[] = [
   // Dashboard - accessible by all roles
   {
     path: '/dashboard',
-    allowedRoles: ['superadmin', 'unit_manager', 'employee'],
+    allowedRoles: ['superadmin', 'superadmin_kepegawaian', 'unit_manager', 'employee'],
     description: 'Dashboard (role-specific content)'
   },
 
@@ -28,7 +28,7 @@ export const routeConfigs: RouteConfig[] = [
   },
   {
     path: '/pegawai',
-    allowedRoles: ['superadmin'],
+    allowedRoles: ['superadmin', 'superadmin_kepegawaian'],
     description: 'Employee master data'
   },
   {
@@ -73,6 +73,16 @@ export const routeConfigs: RouteConfig[] = [
     path: '/notifications',
     allowedRoles: ['superadmin'],
     description: 'Notifications'
+  },
+  {
+    path: '/realization',
+    allowedRoles: ['superadmin', 'unit_manager'],
+    description: 'KPI realization'
+  },
+  {
+    path: '/master-tarif',
+    allowedRoles: ['superadmin'],
+    description: 'Master tarif'
   }
 ]
 
@@ -110,6 +120,16 @@ export function findRouteConfig(pathname: string): RouteConfig | undefined {
  * Check if a route is allowed for a specific role
  */
 export function isRouteAllowed(pathname: string, role: Role): boolean {
+  // Strictly restrict superadmin_kepegawaian to ONLY /dashboard and /pegawai
+  if (role === 'superadmin_kepegawaian') {
+    return (
+      pathname === '/dashboard' ||
+      pathname.startsWith('/dashboard/') ||
+      pathname === '/pegawai' ||
+      pathname.startsWith('/pegawai/')
+    )
+  }
+
   const config = findRouteConfig(pathname)
 
   // If route is not defined in config, allow access (default behavior)

@@ -90,6 +90,7 @@ export async function GET(request: NextRequest) {
                     .eq('period', period)
                     .eq('is_active', true)
                     .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
                     .order('full_name')
                     .range(0, 9999)
                 : supabase
@@ -97,6 +98,7 @@ export async function GET(request: NextRequest) {
                     .select('id, full_name, unit_id, employee_code, role')
                     .eq('is_active', true)
                     .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
                     .order('full_name')
                     .range(0, 9999)
 

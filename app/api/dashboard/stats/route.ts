@@ -27,9 +27,10 @@ export async function GET(request: Request) {
 
     const authRole = user.app_metadata?.role || user.user_metadata?.role
     const isSuperAdmin = authRole === 'superadmin' || user.email === 'admin@sungaipenuh.com'
+    const isSuperAdminKepegawaian = authRole === 'superadmin_kepegawaian' || user.email === 'pegawai@sungaipenuh.com'
 
-    if (!employee && isSuperAdmin) {
-      employee = { role: 'superadmin', unit_id: '0' } as any
+    if (!employee && (isSuperAdmin || isSuperAdminKepegawaian)) {
+      employee = { role: isSuperAdminKepegawaian ? 'superadmin_kepegawaian' : 'superadmin', unit_id: '0' } as any
     }
 
     if (!employee) {
@@ -37,14 +38,14 @@ export async function GET(request: Request) {
     }
 
     // Use database role if defined, otherwise fallback to Auth metadata for superadmin detection
-    if (!employee.role && isSuperAdmin) {
-      employee.role = 'superadmin'
+    if (!employee.role && (isSuperAdmin || isSuperAdminKepegawaian)) {
+      employee.role = isSuperAdminKepegawaian ? 'superadmin_kepegawaian' : 'superadmin'
     }
 
     const stats: any = {}
 
-    // Superadmin stats - use refined service logic for accuracy
-    if (employee.role === 'superadmin') {
+    // Superadmin & Superadmin Kepegawaian stats - use refined service logic for accuracy
+    if (employee.role === 'superadmin' || employee.role === 'superadmin_kepegawaian') {
       try {
         // ALWAYS use DashboardService for these metrics to ensure unit filtering and calculation accuracy
         const dashboardStats = await DashboardService.getDashboardStats(unitId, period)
@@ -106,6 +107,7 @@ export async function GET(request: Request) {
         .select('*', { count: 'exact', head: true })
         .eq('unit_id', employee.unit_id)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
       // Realizations this month
       const { count: realizationsCount } = await supabase

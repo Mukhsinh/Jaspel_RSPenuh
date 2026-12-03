@@ -30,13 +30,14 @@ interface Unit {
 
 const roleLabels: Record<string, string> = {
   superadmin: 'Superadmin',
+  superadmin_kepegawaian: 'Superadmin Kepegawaian',
   unit_manager: 'Manajer Unit',
   employee: 'Pegawai Biasa'
 }
 
 export function UserFormDialog({ open, onClose, onSuccess, user }: UserFormDialogProps) {
   const [formData, setFormData] = useState({
-    role: 'employee' as 'superadmin' | 'unit_manager' | 'employee',
+    role: 'employee' as 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee',
     unit_id: '',
     password: '',
     employee_ids: [] as string[],
@@ -239,6 +240,7 @@ export function UserFormDialog({ open, onClose, onSuccess, user }: UserFormDialo
                   required
                 >
                   <option value="superadmin">{roleLabels.superadmin}</option>
+                  <option value="superadmin_kepegawaian">{roleLabels.superadmin_kepegawaian}</option>
                   <option value="unit_manager">{roleLabels.unit_manager}</option>
                   <option value="employee">{roleLabels.employee}</option>
                 </select>

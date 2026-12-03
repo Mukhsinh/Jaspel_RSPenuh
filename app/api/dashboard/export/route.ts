@@ -24,10 +24,12 @@ export async function POST(request: NextRequest) {
             return NextResponse.json({ error: 'Employee not found' }, { status: 404 })
         }
 
-        const isSuperAdmin = user.app_metadata?.role === 'superadmin' || user.email === 'admin@sungaipenuh.com'
+        const authRole = user.app_metadata?.role || user.user_metadata?.role
+        const isSuperAdmin = authRole === 'superadmin' || user.email === 'admin@sungaipenuh.com'
+        const isSuperAdminKepegawaian = authRole === 'superadmin_kepegawaian' || user.email === 'pegawai@sungaipenuh.com'
 
-        if (!employee.role && isSuperAdmin) {
-            employee.role = 'superadmin'
+        if (!employee.role && (isSuperAdmin || isSuperAdminKepegawaian)) {
+            employee.role = isSuperAdminKepegawaian ? 'superadmin_kepegawaian' : 'superadmin'
         }
 
         const effectiveUnitId = employee.role === 'unit_manager' ? employee.unit_id : (unitId === 'all' ? undefined : unitId)
@@ -46,7 +48,7 @@ export async function POST(request: NextRequest) {
             DashboardService.getWorstPerformers(10, effectiveUnitId, period, year),
             DashboardService.getPerformanceTrend(6, effectiveUnitId, period, year),
             DashboardService.getKPIDistribution(effectiveUnitId, period, year),
-            employee.role === 'superadmin' ? DashboardService.getUnitPerformance(period, year) : Promise.resolve([])
+            (employee.role === 'superadmin' || employee.role === 'superadmin_kepegawaian') ? DashboardService.getUnitPerformance(period, year) : Promise.resolve([])
         ])
 
         const buffer = await exportToPDF({

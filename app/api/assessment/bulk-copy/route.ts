@@ -48,6 +48,7 @@ async function getUnitEmployeeIds(adminClient: any, unitId: string, period: stri
         .eq('unit_id', unitId)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
     if (snapEmps && snapEmps.length > 0) {
         return snapEmps.map((e: any) => e.employee_id)
@@ -60,6 +61,7 @@ async function getUnitEmployeeIds(adminClient: any, unitId: string, period: stri
         .eq('unit_id', unitId)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
     return (mEmps || []).map((e: any) => e.id)
 }

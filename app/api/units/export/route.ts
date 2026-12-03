@@ -51,6 +51,7 @@ export async function GET(request: NextRequest) {
             .select('*', { count: 'exact', head: true })
             .eq('unit_id', unit.id)
             .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
 
           return {
             ...unit,

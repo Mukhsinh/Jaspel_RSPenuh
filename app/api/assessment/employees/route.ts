@@ -163,6 +163,7 @@ export async function GET(request: NextRequest) {
           .eq('period', period)
           .eq('is_active', true)
           .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
       : adminClient
           .from('m_employees')
           .select(`
@@ -181,6 +182,7 @@ export async function GET(request: NextRequest) {
             `)
           .eq('is_active', true)
           .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
     // Exclude SUPERADMIN unit
     if (adminUnitIds.length > 0) {

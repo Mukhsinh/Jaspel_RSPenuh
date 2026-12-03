@@ -389,6 +389,7 @@ export async function POST(request: NextRequest) {
         .eq('unit_id', unitId)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
         .range(0, 9999)
 
       if (snapEmps && snapEmps.length > 0) {
@@ -400,6 +401,7 @@ export async function POST(request: NextRequest) {
           .eq('unit_id', unitId)
           .eq('is_active', true)
           .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
           .range(0, 9999)
         unitEmps = mEmps || []
       }
@@ -557,12 +559,14 @@ export async function POST(request: NextRequest) {
             .eq('period', period)
             .eq('is_active', true)
             .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
             .neq('m_units.code', 'ADMIN')
         : supabase
             .from('m_employees')
             .select('id, unit_id, role, is_active, m_units!inner(kpi_schema_mode, code, name)')
             .eq('is_active', true)
             .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
             .neq('m_units.code', 'ADMIN')
 
       if (effectiveUnitId) {
@@ -768,11 +772,13 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
     : supabase
         .from('m_employees')
         .select('*, m_units(id, name, proportion_percentage, proportion_umum_percentage, use_same_proportion, kpi_schema_mode)')
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
   if (unitId && unitId !== 'all') {
     empQuery = empQuery.eq('unit_id', unitId)
@@ -1013,6 +1019,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
       .select('id', { count: 'exact', head: true })
       .eq('is_active', true)
       .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
     const { count: totalUnitsDb } = await supabase
       .from('m_units')
@@ -1994,6 +2001,7 @@ async function generateKPIAchievementReport(supabase: any, period: string, unitI
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
       if (employeeId && employeeId !== 'all') {
         q = q.eq('employee_id', employeeId)

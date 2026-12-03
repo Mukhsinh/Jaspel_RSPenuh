@@ -21,8 +21,8 @@ export async function POST(request: NextRequest) {
       .eq('user_id', user.id)
       .single()
 
-    const role = profile?.role || user.user_metadata?.role
-    if (role !== 'superadmin') {
+    const role = profile?.role || user.app_metadata?.role || user.user_metadata?.role
+    if (role !== 'superadmin' && role !== 'superadmin_kepegawaian') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
@@ -172,7 +172,7 @@ export async function POST(request: NextRequest) {
 
         // Role normalization
         const roleStr = getVal(row, ['Role'])?.toString().trim().toLowerCase()
-        const normalizedRole = ['superadmin', 'unit_manager', 'employee'].includes(roleStr) ? roleStr : 'employee'
+        const normalizedRole = ['superadmin', 'superadmin_kepegawaian', 'unit_manager', 'employee'].includes(roleStr) ? roleStr : 'employee'
 
         // Unit match
         const unitLc = unitCode.toLowerCase()

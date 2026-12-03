@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils'
 interface UserProfile {
   id: string
   email: string
-  role: 'superadmin' | 'unit_manager' | 'employee'
+  role: 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
   full_name?: string
   unit_id?: string
 }
@@ -95,6 +95,11 @@ const ALL_MENU_ITEMS: MenuItem[] = [
 
 function getMenuItems(role: string): MenuItem[] {
   if (role === 'superadmin') return ALL_MENU_ITEMS
+  if (role === 'superadmin_kepegawaian') {
+    return ALL_MENU_ITEMS.filter(i =>
+      i && ['dashboard', 'pegawai'].includes(i.id)
+    )
+  }
   if (role === 'unit_manager') {
     return ALL_MENU_ITEMS.filter(i =>
       i && ['dashboard', 'kpi-config', 'pool', 'assessment', 'reports'].includes(i.id)
@@ -148,7 +153,7 @@ function useAuth() {
 
           const authRole = authUser.app_metadata?.role || authUser.user_metadata?.role
           const isSuperAdmin = authRole === 'superadmin' || authUser.email === 'admin@sungaipenuh.com'
-          const role = isSuperAdmin ? 'superadmin' : (authRole || 'employee')
+          const isSuperAdminKepegawaian = authRole === 'superadmin_kepegawaian' || authUser.email === 'pegawai@sungaipenuh.com'
 
           const { data: emp } = await supabase
             .from('m_employees')
@@ -156,11 +161,17 @@ function useAuth() {
             .eq('user_id', authUser.id)
             .maybeSingle()
 
+          const role = isSuperAdmin
+            ? 'superadmin'
+            : isSuperAdminKepegawaian
+              ? 'superadmin_kepegawaian'
+              : (emp?.role || authRole || 'employee')
+
           const profile: UserProfile = {
             id: authUser.id,
             email: authUser.email || '',
             role: role as any,
-            full_name: emp?.full_name || authUser.user_metadata?.full_name || 'Admin Sistem',
+            full_name: emp?.full_name || authUser.user_metadata?.full_name || (isSuperAdminKepegawaian ? 'Superadmin Kepegawaian' : 'Admin Sistem'),
             unit_id: emp?.unit_id,
           }
 
@@ -357,11 +368,13 @@ const SidebarInner = memo(function SidebarInner({
                     <span className={cn(
                       'text-[10px] px-2 py-0.5 rounded-md font-medium',
                       user.role === 'superadmin' ? 'bg-purple-100 text-purple-700' :
-                        user.role === 'unit_manager' ? 'bg-blue-100 text-blue-700' :
-                          'bg-slate-100 text-slate-600'
+                        user.role === 'superadmin_kepegawaian' ? 'bg-teal-100 text-teal-700' :
+                          user.role === 'unit_manager' ? 'bg-blue-100 text-blue-700' :
+                            'bg-slate-100 text-slate-600'
                     )}>
                       {user.role === 'superadmin' ? 'Superadmin' :
-                        user.role === 'unit_manager' ? 'Manajer Unit' : 'Pegawai'}
+                        user.role === 'superadmin_kepegawaian' ? 'Superadmin Kepegawaian' :
+                          user.role === 'unit_manager' ? 'Manajer Unit' : 'Pegawai'}
                     </span>
                   </div>
                 </div>
@@ -427,7 +440,7 @@ export default function Sidebar() {
 
           // Run all fetches in parallel
           const [unitRes, notifRes] = await Promise.all([
-            (user.role !== 'superadmin' && user.unit_id)
+            (user.role !== 'superadmin' && user.role !== 'superadmin_kepegawaian' && user.unit_id)
               ? supabase.from('m_units').select('name').eq('id', user.unit_id).single()
               : Promise.resolve(null),
             supabase.from('t_notification').select('id', { count: 'exact', head: true }).eq('user_id', user.id).eq('read', false),

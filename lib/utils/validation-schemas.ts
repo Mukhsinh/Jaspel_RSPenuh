@@ -15,7 +15,7 @@ export const employeeSchema = z.object({
   employee_code: z.string().min(1, 'Kode pegawai wajib diisi'),
   full_name: z.string().min(1, 'Nama lengkap wajib diisi'),
   unit_id: uuidSchema,
-  role: z.enum(['superadmin', 'unit_manager', 'employee']),
+  role: z.enum(['superadmin', 'superadmin_kepegawaian', 'unit_manager', 'employee']),
   email: z.string().email('Format email tidak valid'),
   tax_status: z.enum(['TK/0', 'TK/1', 'TK/2', 'TK/3', 'K/0', 'K/1', 'K/2', 'K/3']).optional(),
   is_active: z.boolean().optional()

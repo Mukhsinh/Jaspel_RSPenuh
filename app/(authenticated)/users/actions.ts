@@ -6,7 +6,7 @@ import { generateUserListPDF } from '@/lib/export/pdf-export'
 export interface UserWithPegawai {
   id: string
   email: string
-  role: 'superadmin' | 'unit_manager' | 'employee'
+  role: 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
   employee_id: string | null
   is_active: boolean
   created_at: string
@@ -192,7 +192,11 @@ export async function exportUserListToPDF(searchTerm: string = '', roleFilter: s
       display_name: u.pegawai?.full_name || '-',
       unit_name: u.unit?.name || '-',
       unit_code: u.unit?.code || '-',
-      role_name: u.role === 'superadmin' ? 'Super Admin' : (u.role === 'unit_manager' ? 'Manajer Unit' : 'Pegawai'),
+      role_name: u.role === 'superadmin'
+        ? 'Super Admin'
+        : u.role === 'superadmin_kepegawaian'
+          ? 'Superadmin Kepegawaian'
+          : (u.role === 'unit_manager' ? 'Manajer Unit' : 'Pegawai'),
       is_active: u.is_active
     }))
 

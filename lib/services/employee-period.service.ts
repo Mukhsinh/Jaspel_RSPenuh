@@ -43,6 +43,7 @@ export async function ensureDefaultPeriodEstablished() {
       .from('m_employees')
       .select('*')
       .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
 
     if (emps && emps.length > 0) {
       const snapshots = emps.map(e => ({
@@ -172,6 +173,7 @@ export async function lockEmployeePeriod(period: string, lockedBy: string): Prom
         .from('m_employees')
         .select('*')
         .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
         .eq('is_active', true)
 
       for (const e of (masterEmps || [])) {
@@ -218,6 +220,7 @@ export async function lockEmployeePeriod(period: string, lockedBy: string): Prom
         .from('m_employees')
         .select('*')
         .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
         .eq('is_active', true)
 
       const missingCandidates = (masterEmps || []).filter(e => !existingSet.has(e.id)).map(e => ({
@@ -480,6 +483,7 @@ export async function createNextEmployeePeriod(
         .from('m_employees')
         .select('*')
         .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
         .eq('is_active', true)
 
       if (masterEmps && masterEmps.length > 0) {
@@ -644,12 +648,14 @@ export async function getNextEmployeeCode(): Promise<string> {
       .from('m_employees')
       .select('employee_code')
       .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
 
     // 2. Also fetch codes from t_employee_period_snapshots
     const { data: snaps } = await adminClient
       .from('t_employee_period_snapshots')
       .select('employee_code')
       .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
 
     let maxNum = 0
     let prefix = 'PEG'

@@ -46,6 +46,12 @@ export async function POST(request: Request) {
         ...existingUser?.user?.user_metadata,
         ...userMetadata
       }
+      if (role) {
+        updateData.app_metadata = {
+          ...existingUser?.user?.app_metadata,
+          role
+        }
+      }
     }
 
     const { error: authError } = await adminClient.auth.admin.updateUserById(id, updateData)

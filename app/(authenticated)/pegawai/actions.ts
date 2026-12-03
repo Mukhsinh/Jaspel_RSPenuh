@@ -3,7 +3,7 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import type { Pegawai, CreatePegawaiData, UpdatePegawaiData, EmployeePeriod } from '@/lib/types/database.types'
-import { isSuperAdmin as checkSuperAdmin, isUnitManager as checkUnitManager } from '@/lib/auth-utils'
+import { isPegawaiAdmin as checkPegawaiAdmin, isUnitManager as checkUnitManager } from '@/lib/auth-utils'
 import { formatPeriodToMonthName } from '@/lib/utils/format'
 import {
   getEmployeePeriods,
@@ -32,7 +32,7 @@ export async function lockEmployeePeriodAction(period: string): Promise<{ succes
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     if (!isSuperAdmin) return { success: false, error: 'Hanya Super Administrator yang berhak mengunci periode' }
 
     const userName = user.user_metadata?.full_name || user.email || 'Administrator'
@@ -57,7 +57,7 @@ export async function unlockEmployeePeriodAction(period: string): Promise<{ succ
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     if (!isSuperAdmin) return { success: false, error: 'Hanya Super Administrator yang berhak membuka kunci periode' }
 
     const result = await unlockEmployeePeriod(period)
@@ -96,7 +96,7 @@ export async function clearDraftEmployeePeriodAction(
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     if (!isSuperAdmin) return { success: false, error: 'Hanya Superadmin yang memiliki akses untuk mereset periode' }
 
     const result = await clearDraftEmployeePeriod(period)
@@ -124,7 +124,7 @@ export async function createNextPeriodAction(
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     if (!isSuperAdmin) return { success: false, error: 'Hanya Super Administrator yang berhak membuat periode baru' }
 
     const result = await createNextEmployeePeriod(newPeriod, sourcePeriod)
@@ -152,7 +152,7 @@ export async function rotateEmployeeUnitAction(
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     if (!isSuperAdmin) return { success: false, error: 'Tidak memiliki akses untuk rotasi pegawai' }
 
     const result = await rotateEmployeeUnit(period, employeeId, newUnitId)
@@ -192,7 +192,7 @@ export async function getPegawaiWithUnits(
       return { data: [], count: 0, error: 'Tidak terautentikasi' }
     }
 
-    const isSuperAdmin = checkSuperAdmin(user as any)
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = checkUnitManager(user as any)
 
     if (!isSuperAdmin && !isUnitManager) {
@@ -240,11 +240,13 @@ export async function getPegawaiWithUnits(
         .select('*, m_units(id, name, code)', { count: 'exact' })
         .eq('period', period)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
     } else {
       query = fetchClient
         .from('m_employees')
         .select('*, m_units(id, name, code)', { count: 'exact' })
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
     }
 
     // If unit manager, only show their own unit
@@ -278,7 +280,7 @@ export async function getPegawaiWithUnits(
 
     // Filter out superadmin role AND superadmin unit employees
     const filteredRows = (data || []).filter((item: any) => {
-      if (item.role === 'superadmin') return false
+      if (item.role === 'superadmin' || item.role === 'superadmin_kepegawaian') return false
       const unit = Array.isArray(item.m_units) ? item.m_units[0] : item.m_units
       const code = String(unit?.code || '').toUpperCase()
       const name = String(unit?.name || '').toUpperCase()
@@ -453,7 +455,7 @@ export async function updatePegawai(
     // Verify user is superadmin or unit manager
     const { data: { user } } = await supabase.auth.getUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
-    const isSuperAdmin = authRole === 'superadmin' || user?.email === 'admin@sungaipenuh.com'
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
 
     if (!user || (!isSuperAdmin && !isUnitManager)) {
@@ -621,7 +623,7 @@ export async function deletePegawai(id: string, period?: string): Promise<{ succ
 
     const { data: { user } } = await supabase.auth.getUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
-    const isSuperAdmin = authRole === 'superadmin' || user?.email === 'admin@sungaipenuh.com'
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
 
     if (!user || (!isSuperAdmin && !isUnitManager)) {
@@ -701,7 +703,7 @@ export async function activatePegawai(id: string, period?: string): Promise<{ su
 
     const { data: { user } } = await supabase.auth.getUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
-    const isSuperAdmin = authRole === 'superadmin' || user?.email === 'admin@sungaipenuh.com'
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
 
     if (!user || (!isSuperAdmin && !isUnitManager)) {
@@ -826,7 +828,7 @@ export async function deactivatePegawai(id: string, period?: string): Promise<{ 
 
     const { data: { user } } = await supabase.auth.getUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
-    const isSuperAdmin = authRole === 'superadmin' || user?.email === 'admin@sungaipenuh.com'
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
 
     if (!user || (!isSuperAdmin && !isUnitManager)) {
@@ -954,14 +956,7 @@ export async function getUnitsForDropdown(): Promise<{ data: Array<{ id: string;
       return { data: [], error: 'Tidak terautentikasi' }
     }
 
-    const appRole = user.app_metadata?.role
-    const userRole = user.user_metadata?.role
-    const email = user.email
-
-    const isSuperAdmin =
-      appRole === 'superadmin' ||
-      userRole === 'superadmin' ||
-      email === 'admin@sungaipenuh.com'
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
 
     const fetchClient = isSuperAdmin ? await createAdminClient() : supabase
 
@@ -1036,6 +1031,7 @@ export async function getPegawaiStats(unitId?: string, period?: string): Promise
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
         .neq('m_units.code', 'ADMIN')
     } else {
       query = adminSupabase
@@ -1043,6 +1039,7 @@ export async function getPegawaiStats(unitId?: string, period?: string): Promise
         .select('pns_grade, employment_status, unit_id, m_units!inner(name, code)')
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
         .neq('m_units.code', 'ADMIN')
     }
 

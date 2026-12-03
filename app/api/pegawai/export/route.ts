@@ -18,13 +18,20 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Check if superadmin from metadata or email
+    // Check if superadmin or superadmin_kepegawaian from metadata or email
     const appRole = user.app_metadata?.role
     const userRole = user.user_metadata?.role
-    const isSuperAdmin =
+    const isPegawaiAdmin =
       appRole === 'superadmin' ||
       userRole === 'superadmin' ||
-      user.email === 'admin@sungaipenuh.com'
+      appRole === 'superadmin_kepegawaian' ||
+      userRole === 'superadmin_kepegawaian' ||
+      user.email === 'admin@sungaipenuh.com' ||
+      user.email === 'pegawai@sungaipenuh.com'
+
+    if (!isPegawaiAdmin) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
 
     const searchParams = request.nextUrl.searchParams
     const format = searchParams.get('format') || 'excel'

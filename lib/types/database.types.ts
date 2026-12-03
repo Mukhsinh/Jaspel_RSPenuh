@@ -161,7 +161,7 @@ export interface Pegawai {
 }
 
 export interface UserMetadata {
-  role: 'superadmin' | 'unit_manager' | 'employee'
+  role: 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
   full_name?: string
   employee_id?: string
   unit_id?: string

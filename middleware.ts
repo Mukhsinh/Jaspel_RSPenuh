@@ -202,10 +202,17 @@ export async function middleware(request: NextRequest) {
 
       const rawRole = (appMeta.role || userMeta.role || '').toString().toLowerCase()
       const isAdmin = rawRole === 'superadmin' || rawRole === 'admin' || session.user.email === 'admin@sungaipenuh.com'
+      const isKepegawaianAdmin = rawRole === 'superadmin_kepegawaian' || session.user.email === 'pegawai@sungaipenuh.com'
 
       if (isAdmin) {
         employeeData = {
           role: 'superadmin' as Role,
+          is_active: true
+        }
+        employeeCache.set(session.user.id, employeeData)
+      } else if (isKepegawaianAdmin) {
+        employeeData = {
+          role: 'superadmin_kepegawaian' as Role,
           is_active: true
         }
         employeeCache.set(session.user.id, employeeData)
@@ -339,6 +346,8 @@ export const config = {
     '/profile/:path*',
     '/notifications',
     '/notifications/:path*',
+    '/master-tarif',
+    '/master-tarif/:path*',
     // Legacy routes for redirect
     '/admin/:path*',
     '/manager/:path*',

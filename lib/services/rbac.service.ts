@@ -1,4 +1,4 @@
-export type Role = 'superadmin' | 'unit_manager' | 'employee'
+export type Role = 'superadmin' | 'superadmin_kepegawaian' | 'unit_manager' | 'employee'
 
 export type Permission =
   | 'users:read'
@@ -68,6 +68,12 @@ const rolePermissions: Record<Role, Permission[]> = {
     'profile:read',
     'profile:update',
   ],
+  superadmin_kepegawaian: [
+    'users:read',
+    'units:read',
+    'profile:read',
+    'profile:update',
+  ],
   unit_manager: [
     'kpi:read',
     'realization:read',
@@ -97,7 +103,7 @@ export const routePermissions: RoutePermission[] = [
   {
     path: '/dashboard',
     permissions: ['profile:read'],
-    roles: ['superadmin', 'unit_manager', 'employee'],
+    roles: ['superadmin', 'superadmin_kepegawaian', 'unit_manager', 'employee'],
   },
 
   // Superadmin only routes
@@ -109,7 +115,7 @@ export const routePermissions: RoutePermission[] = [
   {
     path: '/pegawai',
     permissions: ['users:read'],
-    roles: ['superadmin'],
+    roles: ['superadmin', 'superadmin_kepegawaian'],
   },
   {
     path: '/units',

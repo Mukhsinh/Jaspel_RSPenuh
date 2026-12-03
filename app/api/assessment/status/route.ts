@@ -85,6 +85,7 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
     : supabase
         .from('m_employees')
         .select(`
@@ -101,6 +102,7 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
         `)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
   if (adminUnitIds.length > 0) {
     empQuery = empQuery.not('unit_id', 'in', `(${adminUnitIds.join(',')})`)

@@ -527,6 +527,7 @@ export async function runFullCalculation(period: string) {
       .select('id, m_units!inner(code)', { count: 'exact', head: true })
       .eq('is_active', true)
       .neq('role', 'superadmin')
+      .neq('role', 'superadmin_kepegawaian')
       .neq('m_units.code', 'ADMIN')
 
     // Step 2: Calculate individual scores (P1, P2, P3)

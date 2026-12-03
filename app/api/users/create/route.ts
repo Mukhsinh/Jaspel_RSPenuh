@@ -54,6 +54,9 @@ export async function POST(request: Request) {
       user_metadata: {
         role,
         ...(employeeUnitId ? { unit_id: employeeUnitId } : {})
+      },
+      app_metadata: {
+        role
       }
     })
 

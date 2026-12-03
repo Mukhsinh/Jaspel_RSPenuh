@@ -149,6 +149,7 @@ export async function POST(request: NextRequest) {
       .eq('unit_id', unit_id)
       .eq('is_active', true)
       .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
     if (snapEmps && snapEmps.length > 0) {
       employees = snapEmps.map(e => ({ id: e.employee_id, full_name: e.full_name }))
@@ -159,6 +160,7 @@ export async function POST(request: NextRequest) {
         .eq('unit_id', unit_id)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
       employees = mEmps || []
     }
 

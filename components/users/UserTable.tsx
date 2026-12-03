@@ -30,6 +30,12 @@ const roleStyles: Record<string, { label: string; bg: string; text: string; icon
     text: 'text-indigo-600',
     icon: ShieldCheck
   },
+  superadmin_kepegawaian: {
+    label: 'Superadmin Kepegawaian',
+    bg: 'bg-teal-50 border-teal-100/50',
+    text: 'text-teal-700',
+    icon: ShieldCheck
+  },
   unit_manager: {
     label: 'Manajer Unit',
     bg: 'bg-blue-50 border-blue-100/50',

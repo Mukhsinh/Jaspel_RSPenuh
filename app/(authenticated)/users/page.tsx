@@ -31,7 +31,7 @@ export default function UsersPage() {
   const [users, setUsers] = useState<UserWithPegawai[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState('')
-  const [roleFilter, setRoleFilter] = useState('superadmin')
+  const [roleFilter, setRoleFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const [totalCount, setTotalCount] = useState(0)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
@@ -199,7 +199,9 @@ export default function UsersPage() {
               </div>
             </SelectTrigger>
             <SelectContent className="rounded-2xl border-slate-100 p-2 shadow-2xl">
+              <SelectItem value="all" className="rounded-xl font-bold text-xs uppercase tracking-widest py-3">Semua Peran</SelectItem>
               <SelectItem value="superadmin" className="rounded-xl font-bold text-xs uppercase tracking-widest py-3">Superadmin</SelectItem>
+              <SelectItem value="superadmin_kepegawaian" className="rounded-xl font-bold text-xs uppercase tracking-widest py-3">Superadmin Kepegawaian</SelectItem>
               <SelectItem value="unit_manager" className="rounded-xl font-bold text-xs uppercase tracking-widest py-3">Manajer Unit</SelectItem>
             </SelectContent>
           </Select>

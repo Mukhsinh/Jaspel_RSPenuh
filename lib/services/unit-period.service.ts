@@ -299,6 +299,7 @@ export async function getUnitsByPeriod(period: string): Promise<{
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
       if (empSnaps) {
         empSnaps.forEach(e => {
@@ -313,6 +314,7 @@ export async function getUnitsByPeriod(period: string): Promise<{
         .select('unit_id')
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
       if (masterEmps) {
         masterEmps.forEach(e => {

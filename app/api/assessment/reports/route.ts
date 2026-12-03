@@ -231,11 +231,13 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
         .eq('period', period)
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
     : supabase
         .from('m_employees')
         .select('id, full_name, unit_id, is_active, m_units(id, name, code)')
         .eq('is_active', true)
         .neq('role', 'superadmin')
+        .neq('role', 'superadmin_kepegawaian')
 
   // Apply unit filtering
   if (effectiveUnitId && effectiveUnitId !== 'all') {
