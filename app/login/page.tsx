@@ -52,17 +52,30 @@ function LoginForm() {
         normalizedEmail = `${normalizedEmail}@sungaipenuh.com`
       }
 
-      // Proactively clear any stale cookies before signing in
+      // Proactively clear any stale local session before signing in (no remote call)
       try {
-        await supabase.auth.signOut()
+        await supabase.auth.signOut({ scope: 'local' })
       } catch (e) {
         // ignore
       }
 
+      const cleanPassword = password.trim()
       let { data: auth, error: authErr } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
-        password,
+        password: cleanPassword,
       })
+
+      // If trimmed password failed and original password had spaces, try original
+      if (authErr && cleanPassword !== password) {
+        const retryOrig = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password,
+        })
+        if (!retryOrig.error) {
+          auth = retryOrig.data
+          authErr = null
+        }
+      }
 
       // Graceful fallback for superadmin if user enters Adminpenuh123 or admin123 interchangeably
       if (authErr && normalizedEmail === 'admin@sungaipenuh.com') {

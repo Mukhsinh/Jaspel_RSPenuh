@@ -1,6 +1,8 @@
 'use server'
 
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { getCachedUser } from '@/lib/supabase/auth-helper'
+import { getOrSetCache } from '@/lib/utils/server-cache'
 import { generateUserListPDF } from '@/lib/export/pdf-export'
 
 export interface UserWithPegawai {
@@ -38,9 +40,7 @@ export async function getUsers(
   roleFilter: string = 'all'
 ): Promise<{ data: UserWithPegawai[]; count: number; error?: string }> {
   try {
-    const supabase = await createClient()
-
-    const { data: { user: authUser } } = await supabase.auth.getUser()
+    const authUser = await getCachedUser()
     if (!authUser) {
       return { data: [], count: 0, error: 'Tidak terautentikasi' }
     }
@@ -53,7 +53,7 @@ export async function getUsers(
     )
 
     const adminClient = await createAdminClient()
-    const effectiveClient = isSuperAdmin ? adminClient : supabase
+    const effectiveClient = isSuperAdmin ? adminClient : await createClient()
 
     // Get employees with user_id
     let query = effectiveClient
@@ -92,17 +92,17 @@ export async function getUsers(
       return { data: [], count: 0, error: error.message }
     }
 
-    // Get ALL auth users to ensure we find everyone (paginate if needed, but for now 1000 is likely enough)
-    const { data: authUsersData, error: authError } = await adminClient.auth.admin.listUsers({
-      perPage: 1000
+    // Cache auth.admin.listUsers for 60s to prevent 429 AuthApiError on search/filter/pagination
+    const authUsers = await getOrSetCache('auth:admin_list_users', 60_000, async () => {
+      const { data: authUsersData, error: authError } = await adminClient.auth.admin.listUsers({
+        perPage: 1000
+      })
+      if (authError) {
+        console.error('Error fetching auth users:', authError)
+        throw authError
+      }
+      return authUsersData.users || []
     })
-
-    if (authError) {
-      console.error('Error fetching auth users:', authError)
-      return { data: [], count: 0, error: authError.message }
-    }
-
-    const authUsers = authUsersData.users
 
     const transformedData: UserWithPegawai[] = (data || []).map((employee: any) => {
       const authUser = authUsers.find((u: any) => u.id === employee.user_id)
@@ -148,8 +148,7 @@ export async function getUsers(
  */
 export async function getEmployeesForUserCreation(): Promise<{ data: any[]; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { data: [], error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = (

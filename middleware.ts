@@ -132,25 +132,16 @@ export async function middleware(request: NextRequest) {
       }
     )
 
-    // Only hit remote Supabase Auth API when local JWT is missing or expired (needs refresh)
-    if (!user && rawToken) {
-      const authRes = await supabase.auth.getUser()
-      user = authRes.data?.user || null
-      userError = authRes.error || null
-    }
-
-    const session = user ? { user } : null
-
-
-    // 2. Check if public route (login, reset-password, forbidden)
+    // 2. Fast-path public routes BEFORE any remote Supabase Auth API call
+    // Prevents 429 AuthApiError storms on /login when stale/expired cookies exist
     if (isPublicRoute(pathname)) {
-      // If user is already authenticated and visits /login, redirect to /dashboard
-      if (session && pathname === '/login') {
+      // If user has a valid local JWT and visits /login, redirect to /dashboard
+      if (user && pathname === '/login') {
         const dashboardUrl = new URL('/dashboard', request.url)
         return NextResponse.redirect(dashboardUrl)
       }
-      // If visiting /login without valid session, ensure stale auth cookies are pruned
-      if (pathname === '/login' && !session) {
+      // If visiting /login without valid session, prune stale auth cookies
+      if (pathname === '/login' && !user) {
         const authCookies = request.cookies.getAll().filter(c => c.name.includes('auth-token') || c.name.includes('access-token'))
         authCookies.forEach(c => {
           response.cookies.delete(c.name)
@@ -158,6 +149,15 @@ export async function middleware(request: NextRequest) {
       }
       return response
     }
+
+    // Only hit remote Supabase Auth API when local JWT is missing or expired (needs refresh) on protected routes
+    if (!user && rawToken) {
+      const authRes = await supabase.auth.getUser()
+      user = authRes.data?.user || null
+      userError = authRes.error || null
+    }
+
+    const session = user ? { user } : null
 
     // 3. Check for legacy routes and redirect permanently
     if (isLegacyRoute(pathname)) {

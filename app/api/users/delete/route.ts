@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient as createServerClient } from '@/lib/supabase/server'
 import { createClient } from '@supabase/supabase-js'
+import { getCachedUser } from '@/lib/supabase/auth-helper'
+import { invalidateCache } from '@/lib/utils/server-cache'
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,10 +14,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const supabase = await createServerClient()
-
     // Verify user is authenticated
-    const { data: { user: authUser } } = await supabase.auth.getUser()
+    const authUser = await getCachedUser()
     if (!authUser) {
       return NextResponse.json(
         { success: false, error: 'Tidak terautentikasi' },
@@ -82,6 +81,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    invalidateCache('auth:admin_list_users')
     return NextResponse.json({ success: true })
   } catch (error: any) {
     console.error('Delete user error:', error)

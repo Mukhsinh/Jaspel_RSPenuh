@@ -1,15 +1,15 @@
 import { NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { getCachedUser } from '@/lib/supabase/auth-helper'
+import { invalidateCache } from '@/lib/utils/server-cache'
 
 export async function POST(request: Request) {
   try {
     const body = await request.json()
     const { email, password, role, employee_id } = body
 
-    const supabase = await createClient()
-
     // Verify user is authenticated and is superadmin
-    const { data: { user: authUser } } = await supabase.auth.getUser()
+    const authUser = await getCachedUser()
     if (!authUser) {
       return NextResponse.json({ success: false, error: 'Tidak terautentikasi' }, { status: 401 })
     }
@@ -78,6 +78,7 @@ export async function POST(request: Request) {
       }
     }
 
+    invalidateCache('auth:admin_list_users')
     return NextResponse.json({ success: true })
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 })

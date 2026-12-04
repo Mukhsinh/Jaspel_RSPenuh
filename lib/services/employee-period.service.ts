@@ -5,16 +5,20 @@ import type { Pegawai, CreatePegawaiData, UpdatePegawaiData, EmployeePeriod } fr
 import { formatPeriodToMonthName } from '@/lib/utils/format'
 import { createNextUnitPeriod } from '@/lib/services/unit-period.service'
 
+let defaultPeriodEstablished = false
+
 /**
  * Ensure baseline period 2026-01 exists and is established
+ * Cached in-process once verified so subsequent requests do 0 DB queries.
  */
 export async function ensureDefaultPeriodEstablished() {
+  if (defaultPeriodEstablished) return
   const adminClient = await createAdminClient()
 
   // 1. Check if 2026-01 exists in t_employee_periods
   const { data: existingPeriod } = await adminClient
     .from('t_employee_periods')
-    .select('*')
+    .select('id')
     .eq('period', '2026-01')
     .maybeSingle()
 
@@ -36,6 +40,11 @@ export async function ensureDefaultPeriodEstablished() {
     .from('t_employee_period_snapshots')
     .select('id', { count: 'exact', head: true })
     .eq('period', '2026-01')
+
+  if (count && count > 0) {
+    defaultPeriodEstablished = true
+    return
+  }
 
   if (!count || count === 0) {
     // Snapshot all current employees

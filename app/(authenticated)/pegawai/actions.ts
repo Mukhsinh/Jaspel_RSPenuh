@@ -1,6 +1,8 @@
 'use server'
 
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { getCachedUser } from '@/lib/supabase/auth-helper'
+import { getOrSetCache } from '@/lib/utils/server-cache'
 import { revalidatePath } from 'next/cache'
 import type { Pegawai, CreatePegawaiData, UpdatePegawaiData, EmployeePeriod } from '@/lib/types/database.types'
 import { isPegawaiAdmin as checkPegawaiAdmin, isUnitManager as checkUnitManager } from '@/lib/auth-utils'
@@ -28,8 +30,7 @@ export async function getEmployeePeriodsAction(): Promise<{ data: EmployeePeriod
  */
 export async function lockEmployeePeriodAction(period: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
@@ -53,8 +54,7 @@ export async function lockEmployeePeriodAction(period: string): Promise<{ succes
  */
 export async function unlockEmployeePeriodAction(period: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
@@ -92,8 +92,7 @@ export async function clearDraftEmployeePeriodAction(
   period: string
 ): Promise<{ success: boolean; nextPeriod?: string; nextPeriodInfo?: any; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
@@ -120,8 +119,7 @@ export async function createNextPeriodAction(
   sourcePeriod?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
@@ -148,8 +146,7 @@ export async function rotateEmployeeUnitAction(
   newUnitId: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { success: false, error: 'Tidak terautentikasi' }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
@@ -184,10 +181,7 @@ export async function getPegawaiWithUnits(
 }> {
   try {
     await ensureDefaultPeriodEstablished()
-    const supabase = await createClient()
-
-    // Verify user is authenticated
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) {
       return { data: [], count: 0, error: 'Tidak terautentikasi' }
     }
@@ -200,7 +194,7 @@ export async function getPegawaiWithUnits(
     }
 
     // Use admin client for superadmin to bypass RLS, otherwise use anon client
-    const fetchClient = isSuperAdmin ? await createAdminClient() : supabase
+    const fetchClient = isSuperAdmin ? await createAdminClient() : await createClient()
 
     // Check if period is specified and check if snapshot exists
     let useSnapshot = false
@@ -450,10 +444,8 @@ export async function updatePegawai(
   period?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-
     // Verify user is superadmin or unit manager
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
     const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
@@ -619,9 +611,7 @@ export async function updatePegawai(
  */
 export async function deletePegawai(id: string, period?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
     const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
@@ -699,9 +689,7 @@ export async function deletePegawai(id: string, period?: string): Promise<{ succ
  */
 export async function activatePegawai(id: string, period?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
     const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
@@ -824,9 +812,7 @@ export async function activatePegawai(id: string, period?: string): Promise<{ su
  */
 export async function deactivatePegawai(id: string, period?: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const supabase = await createClient()
-
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     const authRole = user?.app_metadata?.role || user?.user_metadata?.role
     const isSuperAdmin = checkPegawaiAdmin(user as any)
     const isUnitManager = authRole === 'unit_manager'
@@ -949,18 +935,33 @@ export async function deactivatePegawai(id: string, period?: string): Promise<{ 
  */
 export async function getUnitsForDropdown(): Promise<{ data: Array<{ id: string; name: string }>; error?: string }> {
   try {
-    const supabase = await createClient()
-
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) {
       return { data: [], error: 'Tidak terautentikasi' }
     }
 
     const isSuperAdmin = checkPegawaiAdmin(user as any)
 
-    const fetchClient = isSuperAdmin ? await createAdminClient() : supabase
+    if (isSuperAdmin) {
+      const cached = await getOrSetCache('pegawai:units_dropdown', 5 * 60_000, async () => {
+        const adminClient = await createAdminClient()
+        const { data, error } = await adminClient
+          .from('m_units')
+          .select('id, name, code')
+          .eq('is_active', true)
+          .order('name')
+        if (error) throw error
+        return (data || []).filter(u => {
+          const code = String(u.code || '').toUpperCase()
+          const name = String(u.name || '').toUpperCase()
+          return code !== 'ADMIN' && code !== 'SUPERADMIN' && !name.includes('SUPERADMIN')
+        })
+      })
+      return { data: cached }
+    }
 
-    const { data, error } = await fetchClient
+    const supabase = await createClient()
+    const { data, error } = await supabase
       .from('m_units')
       .select('id, name, code')
       .eq('is_active', true)
@@ -995,8 +996,7 @@ export async function getPegawaiStats(unitId?: string, period?: string): Promise
   error?: string;
 }> {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
     if (!user) return { total: 0, byGrade: [], byStatus: [], byUnit: [], error: 'Unauthorized' }
 
     const adminSupabase = await createAdminClient()

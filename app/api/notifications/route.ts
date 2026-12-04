@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getNotifications, getUnreadCount, markAsRead, markAllAsRead } from '@/lib/services/notification.service'
 import { createClient } from '@/lib/supabase/server'
+import { getAuthenticatedUser } from '@/lib/supabase/auth-helper'
 
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    const user = await getAuthenticatedUser(supabase, request)
 
     const searchParams = request.nextUrl.searchParams
     const unreadOnly = searchParams.get('unreadOnly') === 'true'
 
-    if (authError || !user) {
+    if (!user) {
       return unreadOnly ? NextResponse.json({ count: 0 }) : NextResponse.json([])
     }
 
@@ -50,7 +51,7 @@ export async function GET(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getAuthenticatedUser(supabase, request)
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

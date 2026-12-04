@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { getCachedUser } from '@/lib/supabase/auth-helper'
 import { revalidatePath } from 'next/cache'
 import { isSuperAdmin as checkSuperAdmin } from '@/lib/auth-utils'
 import {
@@ -46,8 +47,7 @@ export async function getUnitsByPeriodAction(period: string) {
  */
 export async function lockUnitPeriodAction(period: string) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
 
     if (!user) {
       return { success: false, error: 'Tidak terautentikasi' }
@@ -80,8 +80,7 @@ export async function lockUnitPeriodAction(period: string) {
  */
 export async function unlockUnitPeriodAction(period: string) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
 
     if (!user) {
       return { success: false, error: 'Tidak terautentikasi' }
@@ -113,8 +112,7 @@ export async function unlockUnitPeriodAction(period: string) {
  */
 export async function createNextUnitPeriodAction(newPeriod: string, sourcePeriod?: string) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
 
     if (!user) {
       return { success: false, error: 'Tidak terautentikasi' }
@@ -155,8 +153,7 @@ export async function updateUnitProportionAction(
   }
 ) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
 
     if (!user) {
       return { success: false, error: 'Tidak terautentikasi' }
@@ -186,8 +183,7 @@ export async function updateUnitProportionAction(
  */
 export async function getUnitsWithCounts() {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
+    const user = await getCachedUser()
 
     if (!user) {
       return { data: [], error: 'Tidak terautentikasi' }
