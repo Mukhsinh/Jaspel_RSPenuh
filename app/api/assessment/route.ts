@@ -533,10 +533,16 @@ export async function GET(request: NextRequest) {
       ? secondaryAssignments.find(a => a.unit_id === effectiveUnitId)
       : undefined
     const isSecondaryUnit = Boolean(matchingSecondary)
-    const hasSecondaryUnit = !isSecondaryUnit && secondaryAssignments.length > 0
-    const secondarySum = secondaryAssignments.reduce((s, a) => s + Number(a.partial_duration_percentage || 0), 0)
+    const isConcurrentUnit =
+      matchingSecondary?.assignment_type === 'concurrent' ||
+      (!isSecondaryUnit && secondaryAssignments.some(a => a.assignment_type === 'concurrent'))
+
+    // Only non-concurrent ('mutation'/'secondary') splits force Durasi Tidak Penuh
+    const nonConcurrentSecondary = secondaryAssignments.filter(a => a.assignment_type !== 'concurrent')
+    const hasSecondaryUnit = !isSecondaryUnit && nonConcurrentSecondary.length > 0
+    const secondarySum = nonConcurrentSecondary.reduce((s, a) => s + Number(a.partial_duration_percentage || 0), 0)
     const defaultSplitPct = isSecondaryUnit
-      ? Number(matchingSecondary!.partial_duration_percentage ?? 50)
+      ? Number(matchingSecondary!.partial_duration_percentage ?? (matchingSecondary!.assignment_type === 'concurrent' ? 100 : 50))
       : (hasSecondaryUnit ? Math.max(1, Number((100 - secondarySum).toFixed(2))) : 100)
 
     const isPartialUnit = isPartialEligibleUnit(effectiveUnitId) && (revenueType === 'bpjs' || revenueType === 'umum')
@@ -561,16 +567,17 @@ export async function GET(request: NextRequest) {
       assessments?.find((a: any) => a.is_partial_duration === true) ||
       assessments?.find((a: any) => a.is_partial_duration !== null && a.is_partial_duration !== undefined)
 
-    const isMultiUnit = isSecondaryUnit || hasSecondaryUnit
+    const isPartialSplit = (isSecondaryUnit && matchingSecondary?.assignment_type !== 'concurrent') || hasSecondaryUnit
+    const concurrentHasPartialDefault = isSecondaryUnit && matchingSecondary?.assignment_type === 'concurrent' && defaultSplitPct < 100
     const isPartialDuration = partialDurationAssessment
       ? Boolean(partialDurationAssessment.is_partial_duration)
-      : isMultiUnit
+      : (isPartialSplit || concurrentHasPartialDefault)
     const partialDurationPercentage =
       partialDurationAssessment &&
       partialDurationAssessment.partial_duration_percentage !== null &&
       partialDurationAssessment.partial_duration_percentage !== undefined
         ? Number(partialDurationAssessment.partial_duration_percentage)
-        : (isMultiUnit ? defaultSplitPct : 100)
+        : ((isPartialSplit || concurrentHasPartialDefault) ? defaultSplitPct : 100)
 
     return NextResponse.json({
       assessments: assessments || [],
@@ -580,6 +587,7 @@ export async function GET(request: NextRequest) {
       partial_duration_percentage: partialDurationPercentage,
       is_secondary_unit: isSecondaryUnit,
       has_secondary_unit: hasSecondaryUnit,
+      is_concurrent_unit: isConcurrentUnit,
       default_partial_duration_percentage: defaultSplitPct
     }, {
       headers: {
@@ -715,11 +723,18 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Validate multi-unit partial duration total <= 100% when employee has secondary assignments in this period
+    // Validate multi-unit partial duration total <= 100% ONLY for non-concurrent ('mutation'/'secondary') splits.
+    // Concurrent ('concurrent' / Rangkap Jabatan Penuh) assignments allow up to 100% independently in each unit.
     for (const empId of uniqueEmpIds) {
       const empIdStr = empId as string
       const secAssignments = await fetchPeriodSecondaryAssignments(adminClient, samplePeriod, { employeeId: empIdStr })
-      if (secAssignments.length > 0) {
+      const currentUnitId = explicitUnitId || empUnitMap.get(empIdStr)?.unit_id
+      const isCurrentConcurrent = secAssignments.some(
+        a => a.assignment_type === 'concurrent' && a.unit_id === currentUnitId
+      )
+      const nonConcurrentAssignments = secAssignments.filter(a => a.assignment_type !== 'concurrent')
+
+      if (!isCurrentConcurrent && nonConcurrentAssignments.length > 0) {
         const empItems = itemsToProcess.filter((i: any) => i.employee_id === empIdStr)
         const itemWithPD = empItems.find((i: any) => i.is_partial_duration !== undefined) ||
           (rawBody?.employee_id === empIdStr && rawBody?.is_partial_duration !== undefined ? rawBody : null)
@@ -727,15 +742,17 @@ export async function POST(request: NextRequest) {
         if (itemWithPD) {
           const isPD = Boolean(itemWithPD.is_partial_duration)
           const newPct = isPD ? Number(itemWithPD.partial_duration_percentage ?? 50) : 100
-          const currentUnitId = explicitUnitId || empUnitMap.get(empIdStr)?.unit_id
 
           if (!isPD || newPct >= 100) {
             return NextResponse.json({
-              error: `Pegawai ini terdaftar di lebih dari 1 unit kerja pada periode ${samplePeriod}. Wajib menggunakan mode Durasi Tidak Penuh (< 100%) agar total lintas unit tidak melebihi 100%.`
+              error: `Pegawai ini terdaftar di lebih dari 1 unit kerja (Durasi Tidak Penuh) pada periode ${samplePeriod}. Wajib menggunakan mode Durasi Tidak Penuh (< 100%) agar total lintas unit tidak melebihi 100%.`
             }, { status: 400 })
           }
 
-          // Compute other units' percentages (check saved assessments in other units, fallback to assignment percentage)
+          // Compute other non-concurrent units' percentages
+          const concurrentUnitIds = new Set(
+            secAssignments.filter(a => a.assignment_type === 'concurrent').map(a => a.unit_id)
+          )
           const targetRev = itemsToProcess[0]?.revenue_type || 'bpjs'
           const { data: otherAssRows } = await adminClient
             .from('t_kpi_assessments')
@@ -749,13 +766,13 @@ export async function POST(request: NextRequest) {
             const ind = Array.isArray(row.m_kpi_indicators) ? row.m_kpi_indicators[0] : row.m_kpi_indicators
             const cat = Array.isArray(ind?.m_kpi_categories) ? ind.m_kpi_categories[0] : ind?.m_kpi_categories
             const uId = cat?.unit_id
-            if (uId && uId !== currentUnitId && row.is_partial_duration && row.partial_duration_percentage !== null && row.partial_duration_percentage !== undefined) {
+            if (uId && uId !== currentUnitId && !concurrentUnitIds.has(uId) && row.is_partial_duration && row.partial_duration_percentage !== null && row.partial_duration_percentage !== undefined) {
               otherUnitPctMap.set(uId, Number(row.partial_duration_percentage))
             }
           }
 
-          // Fill in any unassessed secondary units with their configured assignment percentage
-          for (const a of secAssignments) {
+          // Fill in any unassessed non-concurrent secondary units with their configured assignment percentage
+          for (const a of nonConcurrentAssignments) {
             if (a.unit_id !== currentUnitId && !otherUnitPctMap.has(a.unit_id)) {
               otherUnitPctMap.set(a.unit_id, Number(a.partial_duration_percentage || 0))
             }

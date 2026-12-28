@@ -4,6 +4,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import type { Pegawai, CreatePegawaiData, UpdatePegawaiData, EmployeePeriod } from '@/lib/types/database.types'
 import { formatPeriodToMonthName } from '@/lib/utils/format'
 import { createNextUnitPeriod } from '@/lib/services/unit-period.service'
+import { getSubsequentDraftPeriods } from '@/lib/services/employee-period-assignment.service'
 
 let defaultPeriodEstablished = false
 
@@ -532,6 +533,34 @@ export async function createNextEmployeePeriod(
         const batch = candidates.slice(i, i + 200)
         await adminClient.from('t_employee_period_snapshots').upsert(batch, { onConflict: 'period,employee_id' })
       }
+
+      // Copy active 'concurrent' (Rangkap Jabatan Penuh) assignments from sourceToUse to newPeriod
+      // Temporary 'mutation' / 'secondary' mid-month splits are intentionally NOT carried over.
+      if (sourceToUse) {
+        const { data: concurrentAssignments } = await adminClient
+          .from('t_employee_period_assignments')
+          .select('employee_id, unit_id, partial_duration_percentage, assignment_type, notes, created_by')
+          .eq('period', sourceToUse)
+          .eq('assignment_type', 'concurrent')
+          .eq('is_active', true)
+
+        if (concurrentAssignments && concurrentAssignments.length > 0) {
+          const copiedConcurrent = concurrentAssignments.map((a: any) => ({
+            period: newPeriod,
+            employee_id: a.employee_id,
+            unit_id: a.unit_id,
+            partial_duration_percentage: a.partial_duration_percentage,
+            assignment_type: 'concurrent',
+            notes: a.notes,
+            is_active: true,
+            created_by: a.created_by || 'Sistem Otomatis',
+            updated_at: new Date().toISOString()
+          }))
+          await adminClient
+            .from('t_employee_period_assignments')
+            .upsert(copiedConcurrent, { onConflict: 'period,employee_id,unit_id' })
+        }
+      }
     }
 
     return { success: true }
@@ -625,14 +654,29 @@ export async function rotateEmployeeUnit(
       }
     }
 
-    // 3. If this is the latest open period, sync to m_employees as current unit
-    const { data: laterPeriods } = await adminClient
-      .from('t_employee_periods')
-      .select('period')
-      .gt('period', period)
-      .limit(1)
+    // 3. Propagate primary unit change to all subsequent DRAFT (unlocked) periods
+    const { draftPeriods, hasLaterLockedPeriod } = await getSubsequentDraftPeriods(adminClient, period)
+    if (draftPeriods.length > 0) {
+      await adminClient
+        .from('t_employee_period_snapshots')
+        .update({
+          unit_id: newUnitId,
+          updated_at: new Date().toISOString()
+        })
+        .in('period', draftPeriods)
+        .eq('employee_id', actualEmployeeId)
 
-    if (!laterPeriods || laterPeriods.length === 0) {
+      // Remove any stale secondary assignment pointing to newUnitId in subsequent draft periods
+      await adminClient
+        .from('t_employee_period_assignments')
+        .delete()
+        .in('period', draftPeriods)
+        .eq('employee_id', actualEmployeeId)
+        .eq('unit_id', newUnitId)
+    }
+
+    // 4. Sync to m_employees if no locked period exists after this period
+    if (!hasLaterLockedPeriod) {
       await adminClient
         .from('m_employees')
         .update({

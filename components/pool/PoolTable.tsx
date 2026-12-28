@@ -1,7 +1,7 @@
 'use client'
 
 import { Button } from '@/components/ui/button'
-import { Eye, Check, Printer, Loader2 } from 'lucide-react'
+import { Eye, Check, Printer, Loader2, Undo2, Trash2 } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils/format'
 import { exportPoolReportToPDF } from '@/app/(authenticated)/pool/actions'
 import { useState } from 'react'
@@ -29,10 +29,21 @@ interface PoolTableProps {
   pools: Pool[]
   onView: (pool: Pool) => void
   onApprove: (poolId: string) => void
+  onUnapprove?: (pool: Pool) => void
+  onDelete?: (pool: Pool) => void
+  actionLoadingId?: string | null
   userRole?: string | null
 }
 
-export default function PoolTable({ pools, onView, onApprove, userRole }: PoolTableProps) {
+export default function PoolTable({
+  pools,
+  onView,
+  onApprove,
+  onUnapprove,
+  onDelete,
+  actionLoadingId,
+  userRole
+}: PoolTableProps) {
   const [printingId, setPrintingId] = useState<string | null>(null)
 
   async function handlePrint(pool: Pool) {
@@ -153,13 +164,48 @@ export default function PoolTable({ pools, onView, onApprove, userRole }: PoolTa
                       Cetak
                     </Button>
                     {pool.status === 'draft' && userRole === 'superadmin' && (
+                      <>
+                        <Button
+                          size="sm"
+                          onClick={() => onApprove(pool.id)}
+                          disabled={actionLoadingId === pool.id}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg h-8 text-[11px] font-bold uppercase tracking-tight shadow-sm"
+                        >
+                          <Check className="h-3.5 w-3.5 mr-1.5" />
+                          Setujui
+                        </Button>
+                        {onDelete && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onDelete(pool)}
+                            disabled={actionLoadingId === pool.id}
+                            className="rounded-lg h-8 text-[11px] font-bold uppercase tracking-tight border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                          >
+                            {actionLoadingId === pool.id ? (
+                              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5 mr-1.5" />
+                            )}
+                            Hapus
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    {pool.status === 'approved' && userRole === 'superadmin' && onUnapprove && (
                       <Button
                         size="sm"
-                        onClick={() => onApprove(pool.id)}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg h-8 text-[11px] font-bold uppercase tracking-tight shadow-sm"
+                        variant="outline"
+                        onClick={() => onUnapprove(pool)}
+                        disabled={actionLoadingId === pool.id}
+                        className="rounded-lg h-8 text-[11px] font-bold uppercase tracking-tight border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
                       >
-                        <Check className="h-3.5 w-3.5 mr-1.5" />
-                        Setujui
+                        {actionLoadingId === pool.id ? (
+                          <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                        ) : (
+                          <Undo2 className="h-3.5 w-3.5 mr-1.5" />
+                        )}
+                        Batal Setujui
                       </Button>
                     )}
                   </div>

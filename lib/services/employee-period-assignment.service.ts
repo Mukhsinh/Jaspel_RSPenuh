@@ -36,6 +36,29 @@ export interface EmployeePeriodAssignment {
 }
 
 /**
+ * Fetch all subsequent DRAFT (unlocked) periods strictly after the given period,
+ * and report whether any subsequent LOCKED period exists.
+ * Used to safely propagate edits, unit rotations, and concurrent assignments forward
+ * without ever modifying locked historical periods.
+ */
+export async function getSubsequentDraftPeriods(
+  adminClient: any,
+  period: string
+): Promise<{ draftPeriods: string[]; hasLaterLockedPeriod: boolean }> {
+  const { data: laterPeriods } = await adminClient
+    .from('t_employee_periods')
+    .select('period, is_locked')
+    .gt('period', period)
+    .order('period', { ascending: true })
+
+  const rows = laterPeriods || []
+  const draftPeriods = rows.filter((p: any) => !p.is_locked).map((p: any) => p.period)
+  const hasLaterLockedPeriod = rows.some((p: any) => Boolean(p.is_locked))
+
+  return { draftPeriods, hasLaterLockedPeriod }
+}
+
+/**
  * Resolve an employee's primary unit_id for a given period (snapshot first, then m_employees).
  */
 export async function getPrimaryUnitIdForPeriod(
@@ -156,7 +179,7 @@ export async function upsertSecondaryUnitAssignment(params: {
   employeeId: string
   unitId: string
   partialDurationPercentage: number
-  assignmentType?: 'secondary' | 'mutation'
+  assignmentType?: 'secondary' | 'mutation' | 'concurrent'
   notes?: string
   createdBy?: string
 }): Promise<{ success: boolean; data?: any; error?: string }> {
@@ -176,11 +199,21 @@ export async function upsertSecondaryUnitAssignment(params: {
       return { success: false, error: 'Periode, pegawai, dan unit kerja wajib diisi.' }
     }
 
+    const isConcurrent = assignmentType === 'concurrent'
     const pct = Number(partialDurationPercentage)
-    if (isNaN(pct) || pct <= 0 || pct >= 100) {
-      return {
-        success: false,
-        error: 'Persentase durasi tidak penuh untuk unit tambahan harus di antara 1% hingga 99%.'
+    if (isConcurrent) {
+      if (isNaN(pct) || pct <= 0 || pct > 100) {
+        return {
+          success: false,
+          error: 'Persentase untuk rangkap jabatan harus di antara 1% hingga 100%.'
+        }
+      }
+    } else {
+      if (isNaN(pct) || pct <= 0 || pct >= 100) {
+        return {
+          success: false,
+          error: 'Persentase durasi tidak penuh untuk unit tambahan harus di antara 1% hingga 99%.'
+        }
       }
     }
 
@@ -223,19 +256,21 @@ export async function upsertSecondaryUnitAssignment(params: {
       }
     }
 
-    // 4. Validate total secondary percentage < 100% (so primary unit retains > 0%)
-    const existingSecondary = await fetchPeriodSecondaryAssignments(adminClient, period, {
-      employeeId: actualEmployeeId
-    })
+    // 4. Validate total secondary percentage < 100% for non-concurrent (Durasi Tidak Penuh) assignments
+    if (!isConcurrent) {
+      const existingSecondary = await fetchPeriodSecondaryAssignments(adminClient, period, {
+        employeeId: actualEmployeeId
+      })
 
-    const otherSecondarySum = existingSecondary
-      .filter(a => a.unit_id !== unitId)
-      .reduce((sum, a) => sum + Number(a.partial_duration_percentage || 0), 0)
+      const otherSecondarySum = existingSecondary
+        .filter(a => a.unit_id !== unitId && a.assignment_type !== 'concurrent')
+        .reduce((sum, a) => sum + Number(a.partial_duration_percentage || 0), 0)
 
-    if (otherSecondarySum + pct >= 100) {
-      return {
-        success: false,
-        error: `Total persentase unit tambahan (${otherSecondarySum + pct}%) harus kurang dari 100% agar unit utama tetap memiliki porsi durasi.`
+      if (otherSecondarySum + pct >= 100) {
+        return {
+          success: false,
+          error: `Total persentase unit tambahan (${otherSecondarySum + pct}%) harus kurang dari 100% agar unit utama tetap memiliki porsi durasi.`
+        }
       }
     }
 
@@ -262,6 +297,52 @@ export async function upsertSecondaryUnitAssignment(params: {
       return { success: false, error: error.message }
     }
 
+    // Propagate 'concurrent' (Rangkap Jabatan Penuh) assignments to all subsequent DRAFT periods
+    if (isConcurrent) {
+      const { draftPeriods, hasLaterLockedPeriod } = await getSubsequentDraftPeriods(adminClient, period)
+      for (const draftPeriod of draftPeriods) {
+        const draftPrimaryUnitId = await getPrimaryUnitIdForPeriod(adminClient, draftPeriod, actualEmployeeId)
+        // If a subsequent draft period's primary unit conflicts with the concurrent unitId,
+        // align its primary unit with the source period's primaryUnitId first so the concurrent pair stays consistent.
+        if (draftPrimaryUnitId && draftPrimaryUnitId === unitId) {
+          await adminClient
+            .from('t_employee_period_snapshots')
+            .update({
+              unit_id: primaryUnitId,
+              updated_at: new Date().toISOString()
+            })
+            .eq('period', draftPeriod)
+            .eq('employee_id', actualEmployeeId)
+        }
+
+        await adminClient
+          .from('t_employee_period_assignments')
+          .upsert([{
+            ...payload,
+            period: draftPeriod,
+            updated_at: new Date().toISOString()
+          }], { onConflict: 'period,employee_id,unit_id' })
+      }
+
+      // If no locked period exists after this period, ensure master m_employees primary unit also doesn't conflict
+      if (!hasLaterLockedPeriod) {
+        const { data: masterEmp } = await adminClient
+          .from('m_employees')
+          .select('unit_id')
+          .eq('id', actualEmployeeId)
+          .maybeSingle()
+        if (masterEmp?.unit_id === unitId) {
+          await adminClient
+            .from('m_employees')
+            .update({
+              unit_id: primaryUnitId,
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', actualEmployeeId)
+        }
+      }
+    }
+
     invalidateCache('assessment_status:')
 
     return { success: true, data }
@@ -282,7 +363,7 @@ export async function deleteSecondaryUnitAssignment(
 
     const { data: existing } = await adminClient
       .from('t_employee_period_assignments')
-      .select('id, period')
+      .select('id, period, employee_id, unit_id, assignment_type')
       .eq('id', id)
       .maybeSingle()
 
@@ -310,6 +391,20 @@ export async function deleteSecondaryUnitAssignment(
 
     if (error) {
       return { success: false, error: error.message }
+    }
+
+    // If a 'concurrent' (Rangkap Jabatan Penuh) assignment is removed, also remove it from subsequent DRAFT periods
+    if (existing.assignment_type === 'concurrent') {
+      const { draftPeriods } = await getSubsequentDraftPeriods(adminClient, existing.period)
+      if (draftPeriods.length > 0) {
+        await adminClient
+          .from('t_employee_period_assignments')
+          .delete()
+          .in('period', draftPeriods)
+          .eq('employee_id', existing.employee_id)
+          .eq('unit_id', existing.unit_id)
+          .eq('assignment_type', 'concurrent')
+      }
     }
 
     invalidateCache('assessment_status:')

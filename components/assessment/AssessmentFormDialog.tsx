@@ -1764,7 +1764,15 @@ export default function AssessmentFormDialog({
 
         {/* Fitur Durasi Tidak Penuh (Berlaku untuk SEMUA Unit Kerja) */}
         <div className="flex flex-col gap-2 p-3.5 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-indigo-50 border-2 border-indigo-200 rounded-xl shadow-sm">
-          {(employee?.is_secondary_unit || employee?.has_secondary_unit) && (
+          {employee?.is_concurrent_unit && !employee?.has_secondary_unit && (
+            <div className="flex items-center gap-2 text-xs text-emerald-900 bg-emerald-100/80 border border-emerald-300 rounded-lg px-2.5 py-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+              <span>
+                <strong>Rangkap Jabatan Penuh:</strong> Pegawai ini merangkap jabatan di 2 unit kerja pada periode ini dan dapat dinilai <strong>penuh 100%</strong> di masing-masing unit (atau atur Durasi Tidak Penuh bila diperlukan).
+              </span>
+            </div>
+          )}
+          {((employee?.is_secondary_unit && !employee?.is_concurrent_unit) || employee?.has_secondary_unit) && (
             <div className="flex items-center gap-2 text-xs text-purple-900 bg-purple-100/80 border border-purple-300 rounded-lg px-2.5 py-1.5">
               <AlertCircle className="h-3.5 w-3.5 text-purple-700 shrink-0" />
               <span>
@@ -1781,8 +1789,11 @@ export default function AssessmentFormDialog({
                 id="durasiTidakPenuhCheckbox"
                 checked={isPartialDuration}
                 onChange={(e) => {
-                  if ((employee?.is_secondary_unit || employee?.has_secondary_unit) && !e.target.checked) {
-                    toast.error('Pegawai penugasan 2 unit wajib mengaktifkan Durasi Tidak Penuh.')
+                  const isMandatoryPartial =
+                    (employee?.is_secondary_unit && !employee?.is_concurrent_unit) ||
+                    employee?.has_secondary_unit
+                  if (isMandatoryPartial && !e.target.checked) {
+                    toast.error('Pegawai mutasi/durasi tidak penuh 2 unit wajib mengaktifkan Durasi Tidak Penuh.')
                     return
                   }
                   setIsPartialDuration(e.target.checked)

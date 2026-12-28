@@ -153,7 +153,12 @@ export default function AssessmentTable({
                     <div>
                       <div className="font-medium text-gray-900 flex flex-wrap items-center gap-1.5">
                         <span>{employee.full_name}</span>
-                        {employee.is_secondary_unit && (
+                        {employee.is_concurrent_unit && (
+                          <Badge variant="outline" className="bg-emerald-100 text-emerald-900 border-emerald-300 text-[10px] py-0 px-2 font-semibold">
+                            Rangkap Jabatan
+                          </Badge>
+                        )}
+                        {employee.is_secondary_unit && !employee.is_concurrent_unit && (
                           <Badge variant="outline" className="bg-purple-100 text-purple-900 border-purple-300 text-[10px] py-0 px-2 font-semibold">
                             Unit Tambahan / Mutasi
                           </Badge>

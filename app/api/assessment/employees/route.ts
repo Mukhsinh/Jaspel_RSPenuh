@@ -225,22 +225,32 @@ export async function GET(request: NextRequest) {
     })
 
     // Fetch ALL active secondary unit assignments for this period
-    // (used both to inject secondary-unit rows AND to mark primary-unit rows that have a split)
+    // Non-concurrent ('mutation'/'secondary') splits force Durasi Tidak Penuh on primary unit.
+    // Concurrent ('concurrent' / Rangkap Jabatan Penuh) keeps primary unit at 100% independently!
     const allPeriodSecondaryAssignments = await fetchPeriodSecondaryAssignments(adminClient, period)
-    const empSecondaryPctSumMap = new Map<string, number>()
+    const empPartialSecondaryPctSumMap = new Map<string, number>()
+    const empHasConcurrentSet = new Set<string>()
     for (const a of allPeriodSecondaryAssignments) {
-      empSecondaryPctSumMap.set(
-        a.employee_id,
-        (empSecondaryPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
-      )
+      if (a.assignment_type === 'concurrent') {
+        empHasConcurrentSet.add(a.employee_id)
+      } else {
+        empPartialSecondaryPctSumMap.set(
+          a.employee_id,
+          (empPartialSecondaryPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
+        )
+      }
     }
 
-    // Mark primary rows that also have secondary unit assignments in this period
+    // Mark primary rows that have partial secondary unit splits (or concurrent badge)
     for (const emp of directEmps) {
-      const secSum = empSecondaryPctSumMap.get(emp.id)
+      const secSum = empPartialSecondaryPctSumMap.get(emp.id)
       if (secSum && secSum > 0) {
         emp.has_secondary_unit = true
         emp.default_partial_duration_percentage = Math.max(1, Number((100 - secSum).toFixed(2)))
+      }
+      if (empHasConcurrentSet.has(emp.id)) {
+        emp.is_concurrent_unit = true
+        emp.assignment_type = 'concurrent'
       }
     }
 
@@ -307,7 +317,9 @@ export async function GET(request: NextRequest) {
             m_units: a.m_units || undefined,
             is_secondary_unit: true,
             has_secondary_unit: false,
-            default_partial_duration_percentage: Number(a.partial_duration_percentage ?? 50),
+            is_concurrent_unit: a.assignment_type === 'concurrent',
+            assignment_type: a.assignment_type || 'secondary',
+            default_partial_duration_percentage: Number(a.partial_duration_percentage ?? (a.assignment_type === 'concurrent' ? 100 : 50)),
             assignment_notes: a.notes || null
           })
         }
@@ -491,13 +503,20 @@ export async function GET(request: NextRequest) {
         }
 
         const pdStatus = partialDurationMap.get(compositeKey)
-        const isMultiUnitSplit = Boolean(emp.is_secondary_unit || emp.has_secondary_unit)
+        const isConcurrentRow = Boolean(emp.is_concurrent_unit)
+        const isPartialSplitRow = (!isConcurrentRow && Boolean(emp.is_secondary_unit)) || Boolean(emp.has_secondary_unit)
+        const concurrentHasPartialDefault =
+          isConcurrentRow &&
+          Boolean(emp.is_secondary_unit) &&
+          emp.default_partial_duration_percentage !== undefined &&
+          Number(emp.default_partial_duration_percentage) < 100
+
         const isPartialDuration = pdStatus
           ? pdStatus.is_partial_duration
-          : isMultiUnitSplit
+          : (isPartialSplitRow || concurrentHasPartialDefault)
         const partialDurationPercentage = pdStatus && pdStatus.partial_duration_percentage !== undefined && pdStatus.partial_duration_percentage !== null
           ? pdStatus.partial_duration_percentage
-          : (isMultiUnitSplit && emp.default_partial_duration_percentage !== undefined
+          : ((isPartialSplitRow || concurrentHasPartialDefault) && emp.default_partial_duration_percentage !== undefined
               ? emp.default_partial_duration_percentage
               : 100)
 
@@ -519,6 +538,8 @@ export async function GET(request: NextRequest) {
           partial_duration_percentage: partialDurationPercentage,
           is_secondary_unit: Boolean(emp.is_secondary_unit),
           has_secondary_unit: Boolean(emp.has_secondary_unit),
+          is_concurrent_unit: isConcurrentRow,
+          assignment_type: emp.assignment_type || null,
           assignment_notes: emp.assignment_notes || null,
           role: emp.role
         }

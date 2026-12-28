@@ -838,16 +838,19 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
       default_partial_duration_percentage: undefined as number | undefined
     }))
 
-  // Include active secondary unit assignments (Durasi Tidak Penuh / Mutasi Tengah Bulan)
+  // Include active secondary unit assignments (Durasi Tidak Penuh / Mutasi Tengah Bulan / Rangkap Jabatan Penuh)
   const allPeriodSecAssignments = await fetchPeriodSecondaryAssignments(supabase, period, {
     includeUnitDetails: true
   })
   const empSecPctSumMap = new Map<string, number>()
   for (const a of allPeriodSecAssignments) {
-    empSecPctSumMap.set(
-      a.employee_id,
-      (empSecPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
-    )
+    // Only non-concurrent ('mutation'/'secondary') splits reduce primary unit's default duration
+    if (a.assignment_type !== 'concurrent') {
+      empSecPctSumMap.set(
+        a.employee_id,
+        (empSecPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
+      )
+    }
   }
 
   // Mark primary rows that also have secondary unit assignments in this period
@@ -915,7 +918,9 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
           m_units: a.m_units,
           is_secondary_unit: true,
           has_secondary_unit: false,
-          default_partial_duration_percentage: Number(a.partial_duration_percentage ?? 50)
+          is_concurrent_unit: a.assignment_type === 'concurrent',
+          assignment_type: a.assignment_type || 'secondary',
+          default_partial_duration_percentage: Number(a.partial_duration_percentage ?? (a.assignment_type === 'concurrent' ? 100 : 50))
         })
       }
     }
@@ -1544,6 +1549,12 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
       isPartialDuration = true
       if (assPartialDuration.partial_duration_percentage !== null && assPartialDuration.partial_duration_percentage !== undefined) {
         partialDurationPercentage = Number(assPartialDuration.partial_duration_percentage)
+      }
+    } else if (empRecForUnit?.is_concurrent_unit) {
+      const defPct = Number(empRecForUnit.default_partial_duration_percentage ?? 100)
+      if (defPct < 100) {
+        isPartialDuration = true
+        partialDurationPercentage = defPct
       }
     } else if (empRecForUnit?.is_secondary_unit || empRecForUnit?.has_secondary_unit) {
       isPartialDuration = true

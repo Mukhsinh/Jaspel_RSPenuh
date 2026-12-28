@@ -40,6 +40,8 @@ export interface AssessmentStatus {
   partial_duration_percentage?: number
   is_secondary_unit?: boolean
   has_secondary_unit?: boolean
+  is_concurrent_unit?: boolean
+  assignment_type?: string | null
   assignment_notes?: string | null
   role?: string
 }

@@ -21,7 +21,8 @@ import {
 import {
   fetchPeriodSecondaryAssignments,
   upsertSecondaryUnitAssignment,
-  deleteSecondaryUnitAssignment
+  deleteSecondaryUnitAssignment,
+  getSubsequentDraftPeriods
 } from '@/lib/services/employee-period-assignment.service'
 
 /**
@@ -215,7 +216,8 @@ export async function addPeriodAssignmentAction(
   employeeId: string,
   unitId: string,
   partialDurationPercentage: number,
-  notes?: string
+  notes?: string,
+  assignmentType: 'secondary' | 'concurrent' = 'secondary'
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const user = await getCachedUser()
@@ -230,7 +232,7 @@ export async function addPeriodAssignmentAction(
       employeeId,
       unitId,
       partialDurationPercentage,
-      assignmentType: 'secondary',
+      assignmentType,
       notes,
       createdBy: userName
     })
@@ -675,17 +677,39 @@ export async function updatePegawai(
       }
     }
 
-    // Check if this update should also sync to m_employees (if no period or if period is latest open period)
+    // Propagate profile changes (bank, account number, unit, tax, etc.) to all subsequent DRAFT periods
+    // and sync to m_employees as long as no locked period exists after this period.
     let syncToMaster = true
     if (period) {
-      const { data: laterPeriods } = await adminSupabase
-        .from('t_employee_periods')
-        .select('period')
-        .gt('period', period)
-        .limit(1)
+      const { draftPeriods, hasLaterLockedPeriod } = await getSubsequentDraftPeriods(adminSupabase, period)
+      if (draftPeriods.length > 0) {
+        await adminSupabase
+          .from('t_employee_period_snapshots')
+          .update({
+            employee_code: data.employee_code,
+            full_name: data.full_name,
+            email: finalEmail,
+            unit_id: assignedUnitId,
+            position: data.position || null,
+            phone: data.phone || null,
+            nik: data.nik || null,
+            bank_name: data.bank_name || null,
+            bank_account_number: data.bank_account_number || null,
+            bank_account_name: data.bank_account_name || null,
+            tax_status: data.tax_status,
+            tax_type: data.tax_type,
+            employment_status: data.employment_status,
+            employee_status: data.employee_status || (data.employment_status as string),
+            pns_grade: data.pns_grade !== undefined ? String(data.pns_grade) : null,
+            is_active: data.is_active,
+            updated_at: new Date().toISOString()
+          })
+          .in('period', draftPeriods)
+          .eq('employee_id', actualEmployeeId)
+      }
 
-      if (laterPeriods && laterPeriods.length > 0) {
-        syncToMaster = false // Do not overwrite master with old period edits
+      if (hasLaterLockedPeriod) {
+        syncToMaster = false // Do not overwrite master if a newer locked period already exists
       }
     }
 
@@ -895,16 +919,18 @@ export async function activatePegawai(id: string, period?: string): Promise<{ su
       }
     }
 
-    // Only sync to master m_employees if period is latest open period
+    // Propagate activation to all subsequent DRAFT periods and sync master if no later locked period
     let syncToMaster = true
     if (period) {
-      const { data: laterPeriods } = await adminSupabase
-        .from('t_employee_periods')
-        .select('period')
-        .gt('period', period)
-        .limit(1)
-
-      if (laterPeriods && laterPeriods.length > 0) {
+      const { draftPeriods, hasLaterLockedPeriod } = await getSubsequentDraftPeriods(adminSupabase, period)
+      if (draftPeriods.length > 0) {
+        await adminSupabase
+          .from('t_employee_period_snapshots')
+          .update({ is_active: true, updated_at: new Date().toISOString() })
+          .in('period', draftPeriods)
+          .eq('employee_id', actualEmployeeId)
+      }
+      if (hasLaterLockedPeriod) {
         syncToMaster = false
       }
     }
@@ -1018,16 +1044,18 @@ export async function deactivatePegawai(id: string, period?: string): Promise<{ 
       }
     }
 
-    // Only sync to master m_employees if period is latest open period
+    // Propagate deactivation to all subsequent DRAFT periods and sync master if no later locked period
     let syncToMaster = true
     if (period) {
-      const { data: laterPeriods } = await adminSupabase
-        .from('t_employee_periods')
-        .select('period')
-        .gt('period', period)
-        .limit(1)
-
-      if (laterPeriods && laterPeriods.length > 0) {
+      const { draftPeriods, hasLaterLockedPeriod } = await getSubsequentDraftPeriods(adminSupabase, period)
+      if (draftPeriods.length > 0) {
+        await adminSupabase
+          .from('t_employee_period_snapshots')
+          .update({ is_active: false, updated_at: new Date().toISOString() })
+          .in('period', draftPeriods)
+          .eq('employee_id', actualEmployeeId)
+      }
+      if (hasLaterLockedPeriod) {
         syncToMaster = false
       }
     }

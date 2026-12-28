@@ -183,7 +183,7 @@ export default function PegawaiPage() {
   }, [selectedPeriod])
 
   const loadPegawai = useCallback(async (overridePeriod?: string) => {
-    const periodToUse = overridePeriod !== undefined ? overridePeriod : selectedPeriod
+    const periodToUse = typeof overridePeriod === 'string' ? overridePeriod : selectedPeriod
     setLoading(true)
     try {
       const result = await getPegawaiWithUnits(currentPage, pageSize, debouncedSearchTerm, selectedUnitId, periodToUse)
@@ -204,7 +204,7 @@ export default function PegawaiPage() {
   }, [currentPage, pageSize, debouncedSearchTerm, selectedUnitId, selectedPeriod])
 
   const loadStats = useCallback(async (overridePeriod?: string) => {
-    const periodToUse = overridePeriod !== undefined ? overridePeriod : selectedPeriod
+    const periodToUse = typeof overridePeriod === 'string' ? overridePeriod : selectedPeriod
     setStatsLoading(true)
     try {
       const result = await getPegawaiStats(selectedUnitId, periodToUse)
@@ -917,7 +917,7 @@ export default function PegawaiPage() {
             </div>
             <Button
               variant="outline"
-              onClick={loadPegawai}
+              onClick={() => loadPegawai()}
               disabled={loading}
               className="h-10 px-4 whitespace-nowrap"
             >
@@ -930,7 +930,7 @@ export default function PegawaiPage() {
             pegawai={pegawai}
             loading={loading}
             onEdit={handleEdit}
-            onRefresh={loadPegawai}
+            onRefresh={() => loadPegawai()}
             isLocked={isCurrentPeriodLocked}
             selectedPeriod={selectedPeriod}
             onRotateUnit={handleRotateClick}

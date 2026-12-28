@@ -10,6 +10,8 @@ import PoolFormDialog from '@/components/pool/PoolFormDialog'
 import PoolDetailsDialog from '@/components/pool/PoolDetailsDialog'
 import PoolCharts from '@/components/pool/PoolCharts'
 import { isSuperAdmin, isUnitManager } from '@/lib/auth-utils'
+import { unapprovePoolAction, deletePoolAction } from './actions'
+import { toast } from 'sonner'
 
 interface Pool {
   id: string
@@ -41,6 +43,7 @@ export default function PoolManagementPage() {
   const [isDownloadingGuide, setIsDownloadingGuide] = useState(false)
   const [revenueData, setRevenueData] = useState<any[]>([])
   const [userRole, setUserRole] = useState<string | null>(null)
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null)
 
   const loadPools = useCallback(async () => {
     setIsLoading(true)
@@ -156,6 +159,55 @@ export default function PoolManagementPage() {
     }
   }, [loadPools])
 
+  const handleUnapprovePool = useCallback(async (pool: Pool) => {
+    if (!confirm(`Apakah Anda yakin ingin membatalkan persetujuan pool periode ${pool.period}?\n\nStatus pool akan dikembalikan ke Draft sehingga dapat diubah atau dihapus kembali, dan kunci penilaian periode ini akan dibuka.`)) {
+      return
+    }
+
+    setActionLoadingId(pool.id)
+    try {
+      const result = await unapprovePoolAction(pool.id)
+      if (result.success) {
+        toast.success(`Persetujuan pool periode ${pool.period} berhasil dibatalkan`)
+        await loadPools()
+      } else {
+        toast.error(result.error || 'Gagal membatalkan persetujuan pool')
+      }
+    } catch (error: any) {
+      console.error('Error unapproving pool:', error)
+      toast.error(error.message || 'Gagal membatalkan persetujuan pool')
+    } finally {
+      setActionLoadingId(null)
+    }
+  }, [loadPools])
+
+  const handleDeletePool = useCallback(async (pool: Pool) => {
+    if (pool.status !== 'draft') {
+      toast.error('Hanya pool berstatus Draft (belum disetujui) yang dapat dihapus.')
+      return
+    }
+
+    if (!confirm(`PERINGATAN: Apakah Anda yakin ingin menghapus pool periode ${pool.period}?\n\nSeluruh rincian pendapatan dan potongan pada pool periode ini akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan!`)) {
+      return
+    }
+
+    setActionLoadingId(pool.id)
+    try {
+      const result = await deletePoolAction(pool.id)
+      if (result.success) {
+        toast.success(`Pool periode ${pool.period} berhasil dihapus`)
+        await loadPools()
+      } else {
+        toast.error(result.error || 'Gagal menghapus pool')
+      }
+    } catch (error: any) {
+      console.error('Error deleting pool:', error)
+      toast.error(error.message || 'Gagal menghapus pool')
+    } finally {
+      setActionLoadingId(null)
+    }
+  }, [loadPools])
+
   const handleDownloadGuide = useCallback(async () => {
     setIsDownloadingGuide(true)
     try {
@@ -257,6 +309,9 @@ export default function PoolManagementPage() {
               pools={pools}
               onView={handleViewPool}
               onApprove={handleApprovePool}
+              onUnapprove={handleUnapprovePool}
+              onDelete={handleDeletePool}
+              actionLoadingId={actionLoadingId}
               userRole={userRole}
             />
           )}

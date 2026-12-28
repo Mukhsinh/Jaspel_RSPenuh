@@ -137,15 +137,22 @@ export const PegawaiTable = memo(function PegawaiTable({
                 <span className="font-medium text-slate-800">{p.m_units?.name || '-'}</span>
                 {p.secondary_assignments && p.secondary_assignments.length > 0 && (
                   <div className="mt-1 flex flex-col gap-0.5">
-                    {p.secondary_assignments.map(sec => (
-                      <span
-                        key={sec.id}
-                        className="inline-flex items-center w-fit px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-semibold"
-                        title={sec.notes || 'Penugasan Unit Ganda (Durasi Tidak Penuh)'}
-                      >
-                        + {sec.unit_name} ({sec.partial_duration_percentage}%)
-                      </span>
-                    ))}
+                    {p.secondary_assignments.map(sec => {
+                      const isConc = sec.assignment_type === 'concurrent'
+                      return (
+                        <span
+                          key={sec.id}
+                          className={`inline-flex items-center w-fit px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                            isConc
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                              : 'bg-purple-100 text-purple-800 border-purple-200'
+                          }`}
+                          title={sec.notes || (isConc ? 'Rangkap Jabatan Penuh' : 'Penugasan Unit Ganda (Durasi Tidak Penuh)')}
+                        >
+                          + {sec.unit_name} ({isConc ? `Rangkap ${sec.partial_duration_percentage}%` : `${sec.partial_duration_percentage}%`})
+                        </span>
+                      )
+                    })}
                   </div>
                 )}
               </td>
