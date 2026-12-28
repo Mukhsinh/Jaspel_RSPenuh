@@ -135,6 +135,19 @@ export const PegawaiTable = memo(function PegawaiTable({
               </td>
               <td className="p-3 text-xs md:text-sm text-gray-600 hidden md:table-cell">
                 <span className="font-medium text-slate-800">{p.m_units?.name || '-'}</span>
+                {p.secondary_assignments && p.secondary_assignments.length > 0 && (
+                  <div className="mt-1 flex flex-col gap-0.5">
+                    {p.secondary_assignments.map(sec => (
+                      <span
+                        key={sec.id}
+                        className="inline-flex items-center w-fit px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-semibold"
+                        title={sec.notes || 'Penugasan Unit Ganda (Durasi Tidak Penuh)'}
+                      >
+                        + {sec.unit_name} ({sec.partial_duration_percentage}%)
+                      </span>
+                    ))}
+                  </div>
+                )}
               </td>
               <td className="p-3 text-xs md:text-sm text-gray-600 hidden lg:table-cell">{p.position || '-'}</td>
               <td className="p-3 hidden sm:table-cell">

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { getAuthenticatedUser } from '@/lib/supabase/auth-helper'
 import { invalidateCache } from '@/lib/utils/server-cache'
+import { fetchPeriodSecondaryAssignments } from '@/lib/services/employee-period-assignment.service'
 
 export const dynamic = 'force-dynamic'
 
@@ -162,6 +163,23 @@ export async function POST(request: NextRequest) {
         .neq('role', 'superadmin')
         .neq('role', 'superadmin_kepegawaian')
       employees = mEmps || []
+    }
+
+    // Also include active secondary unit assignments for this unit and period
+    const secondaryAssignments = await fetchPeriodSecondaryAssignments(adminClient, period, { unitId: unit_id })
+    if (secondaryAssignments.length > 0) {
+      const existingEmpIds = new Set(employees.map(e => e.id))
+      const secIds = secondaryAssignments.map(a => a.employee_id).filter(id => !existingEmpIds.has(id))
+      if (secIds.length > 0) {
+        const { data: secEmps } = await adminClient
+          .from('m_employees')
+          .select('id, full_name')
+          .in('id', secIds)
+          .eq('is_active', true)
+        for (const se of (secEmps || [])) {
+          employees.push({ id: se.id, full_name: se.full_name })
+        }
+      }
     }
 
     if (!employees || employees.length === 0) {
@@ -438,6 +456,10 @@ export async function POST(request: NextRequest) {
         notes: bAss.notes || '',
         assessor_id: currentEmployee.id,
         revenue_type: 'umum',
+        is_contract: bAss.is_contract ?? false,
+        contract_percentage: bAss.contract_percentage ?? 100,
+        is_partial_duration: bAss.is_partial_duration ?? false,
+        partial_duration_percentage: bAss.partial_duration_percentage ?? 100,
         updated_at: nowIso
       }
 

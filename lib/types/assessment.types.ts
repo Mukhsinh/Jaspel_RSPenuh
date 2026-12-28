@@ -16,6 +16,8 @@ export interface Assessment {
   contract_percentage?: number
   is_partial?: boolean
   partial_percentage?: number
+  is_partial_duration?: boolean
+  partial_duration_percentage?: number
   created_at?: string
   updated_at?: string
 }
@@ -34,6 +36,11 @@ export interface AssessmentStatus {
   contract_percentage?: number
   is_partial?: boolean
   partial_percentage?: number
+  is_partial_duration?: boolean
+  partial_duration_percentage?: number
+  is_secondary_unit?: boolean
+  has_secondary_unit?: boolean
+  assignment_notes?: string | null
   role?: string
 }
 

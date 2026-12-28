@@ -15,8 +15,14 @@ import {
   clearDraftEmployeePeriod,
   getNextEmployeeCode,
   rotateEmployeeUnit,
+  rotateEmployeeWithPartialDuration,
   ensureDefaultPeriodEstablished
 } from '@/lib/services/employee-period.service'
+import {
+  fetchPeriodSecondaryAssignments,
+  upsertSecondaryUnitAssignment,
+  deleteSecondaryUnitAssignment
+} from '@/lib/services/employee-period-assignment.service'
 
 /**
  * Server action to get employee periods list
@@ -165,6 +171,106 @@ export async function rotateEmployeeUnitAction(
 }
 
 /**
+ * Server action to rotate an employee mid-month with partial duration across 2 units
+ */
+export async function rotateEmployeeWithSplitAction(
+  period: string,
+  employeeId: string,
+  newUnitId: string,
+  oldUnitPercentage: number,
+  notes?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await getCachedUser()
+    if (!user) return { success: false, error: 'Tidak terautentikasi' }
+
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
+    if (!isSuperAdmin) return { success: false, error: 'Tidak memiliki akses untuk rotasi pegawai' }
+
+    const userName = user.user_metadata?.full_name || user.email || 'Admin'
+    const result = await rotateEmployeeWithPartialDuration(
+      period,
+      employeeId,
+      newUnitId,
+      oldUnitPercentage,
+      notes,
+      userName
+    )
+    if (result.success) {
+      revalidatePath('/pegawai')
+      revalidatePath('/assessment')
+      revalidatePath('/reports')
+    }
+    return result
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Gagal memproses mutasi durasi tidak penuh' }
+  }
+}
+
+/**
+ * Server action to add/update a secondary unit assignment for an employee in a period
+ */
+export async function addPeriodAssignmentAction(
+  period: string,
+  employeeId: string,
+  unitId: string,
+  partialDurationPercentage: number,
+  notes?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await getCachedUser()
+    if (!user) return { success: false, error: 'Tidak terautentikasi' }
+
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
+    if (!isSuperAdmin) return { success: false, error: 'Tidak memiliki akses untuk penugasan unit ganda' }
+
+    const userName = user.user_metadata?.full_name || user.email || 'Admin'
+    const result = await upsertSecondaryUnitAssignment({
+      period,
+      employeeId,
+      unitId,
+      partialDurationPercentage,
+      assignmentType: 'secondary',
+      notes,
+      createdBy: userName
+    })
+    if (result.success) {
+      revalidatePath('/pegawai')
+      revalidatePath('/assessment')
+      revalidatePath('/reports')
+    }
+    return { success: result.success, error: result.error }
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Gagal menyimpan penugasan unit ganda' }
+  }
+}
+
+/**
+ * Server action to delete a secondary unit assignment
+ */
+export async function deletePeriodAssignmentAction(
+  assignmentId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const user = await getCachedUser()
+    if (!user) return { success: false, error: 'Tidak terautentikasi' }
+
+    const isSuperAdmin = checkPegawaiAdmin(user as any)
+    if (!isSuperAdmin) return { success: false, error: 'Tidak memiliki akses untuk menghapus penugasan' }
+
+    const result = await deleteSecondaryUnitAssignment(assignmentId)
+    if (result.success) {
+      revalidatePath('/pegawai')
+      revalidatePath('/assessment')
+      revalidatePath('/reports')
+    }
+    return result
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Gagal menghapus penugasan unit ganda' }
+  }
+}
+
+/**
  * Server action to get pegawai with unit data (respecting period snapshot if available)
  */
 export async function getPegawaiWithUnits(
@@ -282,14 +388,37 @@ export async function getPegawaiWithUnits(
       return true
     })
 
+    // Fetch secondary unit assignments for this period to display multi-unit badges
+    const secondaryMap = new Map<string, any[]>()
+    if (period) {
+      const adminClient = await createAdminClient()
+      const periodAssignments = await fetchPeriodSecondaryAssignments(adminClient, period)
+      for (const a of periodAssignments) {
+        const list = secondaryMap.get(a.employee_id) || []
+        list.push({
+          id: a.id,
+          unit_id: a.unit_id,
+          unit_name: a.m_units?.name || '-',
+          partial_duration_percentage: a.partial_duration_percentage,
+          assignment_type: a.assignment_type,
+          notes: a.notes
+        })
+        secondaryMap.set(a.employee_id, list)
+      }
+    }
+
     // Transform data to match Pegawai type
-    const transformedData: Pegawai[] = filteredRows.map((item: any) => ({
-      ...item,
-      snapshot_id: useSnapshot ? item.id : undefined,
-      id: useSnapshot ? (item.employee_id || item.id) : item.id,
-      employee_id: useSnapshot ? (item.employee_id || item.id) : item.id,
-      m_units: item.m_units || undefined
-    }))
+    const transformedData: Pegawai[] = filteredRows.map((item: any) => {
+      const empId = useSnapshot ? (item.employee_id || item.id) : item.id
+      return {
+        ...item,
+        snapshot_id: useSnapshot ? item.id : undefined,
+        id: empId,
+        employee_id: empId,
+        m_units: item.m_units || undefined,
+        secondary_assignments: secondaryMap.get(empId) || []
+      }
+    })
 
     return { data: transformedData, count: count || 0, periodInfo }
   } catch (err: any) {

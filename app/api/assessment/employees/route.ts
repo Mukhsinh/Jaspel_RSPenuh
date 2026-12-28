@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { isMedicalUnit, isPartialEligibleUnit } from '@/lib/utils/medical-unit'
 import { getAuthenticatedUser } from '@/lib/supabase/auth-helper'
 import { getOrSetCache } from '@/lib/utils/server-cache'
+import { fetchPeriodSecondaryAssignments } from '@/lib/services/employee-period-assignment.service'
 
 /**
  * Paginated fetch to bypass Supabase's default 1000-row limit.
@@ -209,15 +210,111 @@ export async function GET(request: NextRequest) {
       return true
     })
 
-    const directEmps = validDirectEmps.map((e: any) => {
+    const directEmps: any[] = validDirectEmps.map((e: any) => {
       const unit = Array.isArray(e.m_units) ? e.m_units[0] : e.m_units
       return {
         ...e,
         id: useSnapshot ? e.employee_id : e.id,
         employee_id: useSnapshot ? e.employee_id : e.id,
-        m_units: unit || undefined
+        m_units: unit || undefined,
+        is_secondary_unit: false,
+        has_secondary_unit: false,
+        default_partial_duration_percentage: undefined as number | undefined,
+        assignment_notes: null as string | null
       }
     })
+
+    // Fetch ALL active secondary unit assignments for this period
+    // (used both to inject secondary-unit rows AND to mark primary-unit rows that have a split)
+    const allPeriodSecondaryAssignments = await fetchPeriodSecondaryAssignments(adminClient, period)
+    const empSecondaryPctSumMap = new Map<string, number>()
+    for (const a of allPeriodSecondaryAssignments) {
+      empSecondaryPctSumMap.set(
+        a.employee_id,
+        (empSecondaryPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
+      )
+    }
+
+    // Mark primary rows that also have secondary unit assignments in this period
+    for (const emp of directEmps) {
+      const secSum = empSecondaryPctSumMap.get(emp.id)
+      if (secSum && secSum > 0) {
+        emp.has_secondary_unit = true
+        emp.default_partial_duration_percentage = Math.max(1, Number((100 - secSum).toFixed(2)))
+      }
+    }
+
+    // Filter secondary assignments matching current unit filter / unit_manager scope
+    const targetUnitFilter =
+      userRole === 'unit_manager' && effectiveUserUnitId
+        ? effectiveUserUnitId
+        : (requestedUnitId && requestedUnitId !== 'all' ? requestedUnitId : null)
+
+    const matchingSecondary = allPeriodSecondaryAssignments.filter(a => {
+      if (adminUnitIds.includes(a.unit_id)) return false
+      if (targetUnitFilter && a.unit_id !== targetUnitFilter) return false
+      return true
+    })
+
+    if (matchingSecondary.length > 0) {
+      const existingEmpUnitKeys = new Set(directEmps.map((e: any) => `${e.id}:${e.unit_id}`))
+      const neededEmpIds = Array.from(
+        new Set(
+          matchingSecondary
+            .filter(a => !existingEmpUnitKeys.has(`${a.employee_id}:${a.unit_id}`))
+            .map(a => a.employee_id)
+        )
+      )
+
+      if (neededEmpIds.length > 0) {
+        const empInfoMap = new Map<string, any>()
+        if (useSnapshot) {
+          const { data: snapInfos } = await adminClient
+            .from('t_employee_period_snapshots')
+            .select('employee_id, full_name, role, is_contract, contract_percentage, is_active')
+            .eq('period', period)
+            .in('employee_id', neededEmpIds)
+          for (const s of (snapInfos || [])) {
+            empInfoMap.set(s.employee_id, s)
+          }
+        }
+        const missingIds = neededEmpIds.filter(id => !empInfoMap.has(id))
+        if (missingIds.length > 0) {
+          const { data: masterInfos } = await adminClient
+            .from('m_employees')
+            .select('id, full_name, role, is_contract, contract_percentage, is_active')
+            .in('id', missingIds)
+          for (const m of (masterInfos || [])) {
+            empInfoMap.set(m.id, m)
+          }
+        }
+
+        for (const a of matchingSecondary) {
+          const key = `${a.employee_id}:${a.unit_id}`
+          if (existingEmpUnitKeys.has(key)) continue
+          const info = empInfoMap.get(a.employee_id)
+          if (!info || info.is_active === false || info.role === 'superadmin' || info.role === 'superadmin_kepegawaian') continue
+          existingEmpUnitKeys.add(key)
+          directEmps.push({
+            id: a.employee_id,
+            employee_id: a.employee_id,
+            full_name: info.full_name,
+            unit_id: a.unit_id,
+            role: info.role || 'employee',
+            is_contract: info.is_contract,
+            contract_percentage: info.contract_percentage,
+            is_active: true,
+            m_units: a.m_units || undefined,
+            is_secondary_unit: true,
+            has_secondary_unit: false,
+            default_partial_duration_percentage: Number(a.partial_duration_percentage ?? 50),
+            assignment_notes: a.notes || null
+          })
+        }
+
+        directEmps.sort((a: any, b: any) => String(a.full_name || '').localeCompare(String(b.full_name || '')))
+      }
+    }
 
     if (!directErr && directEmps) {
       // Step 1: Preload kpi unit schemas and active categories (cached for 2 min)
@@ -248,6 +345,7 @@ export async function GET(request: NextRequest) {
 
       let indicatorCountMap: Record<string, number> = {}
       let validIndicators: any[] = []
+      const indToUnitMap = new Map<string, string>()
       if (validCategoryIds.length > 0) {
         const allActiveIndicators = await getOrSetCache('m_kpi_indicators:active', 120_000, async () => {
           const { data } = await adminClient
@@ -261,14 +359,17 @@ export async function GET(request: NextRequest) {
         validIndicators = allActiveIndicators.filter((ind: any) => validCatSet.has(ind.category_id))
         validIndicators.forEach((ind: any) => {
           const uId = catToUnitMap.get(ind.category_id) as string
-          if (uId) indicatorCountMap[uId] = (indicatorCountMap[uId] || 0) + 1
+          if (uId) {
+            indicatorCountMap[uId] = (indicatorCountMap[uId] || 0) + 1
+            indToUnitMap.set(ind.id, uId)
+          }
         })
       }
 
       const validIndicatorIds = new Set(validIndicators.map((i: any) => i.id))
 
       // Get existing assessments for this period and revenue_type (unit-scoped when possible + cached 30s)
-      const directEmpIds = directEmps.map((e: any) => e.id)
+      const directEmpIds = Array.from(new Set(directEmps.map((e: any) => e.id)))
       const scopeKey = directEmpIds.length <= 200
         ? `unit:${userRole === 'unit_manager' ? effectiveUserUnitId : (requestedUnitId || 'subset')}:${directEmpIds.length}`
         : 'all'
@@ -282,7 +383,7 @@ export async function GET(request: NextRequest) {
               fetchAllRows(
                 adminClient,
                 't_kpi_assessments',
-                'employee_id, indicator_id, is_contract, contract_percentage',
+                'employee_id, indicator_id, is_contract, contract_percentage, is_partial_duration, partial_duration_percentage',
                 (q: any) => {
                   let qry = q.eq('period', period).or(`revenue_type.eq.${revenueType},revenue_type.is.null`)
                   if (directEmpIds.length <= 200) {
@@ -295,31 +396,46 @@ export async function GET(request: NextRequest) {
 
       const assessedCountMap: Record<string, Set<string>> = {}
       const contractStatusMap = new Map<string, { is_contract: boolean; contract_percentage: number }>()
+      const partialDurationMap = new Map<string, { is_partial_duration: boolean; partial_duration_percentage: number }>()
 
       existingAssessments?.forEach((ass: any) => {
+        const indUnitId = indToUnitMap.get(ass.indicator_id)
+        const compositeKey = indUnitId ? `${ass.employee_id}:${indUnitId}` : ass.employee_id
+
         if (ass.is_contract !== null && ass.is_contract !== undefined) {
-          contractStatusMap.set(ass.employee_id, {
+          contractStatusMap.set(compositeKey, {
             is_contract: Boolean(ass.is_contract),
             contract_percentage: ass.contract_percentage !== null && ass.contract_percentage !== undefined ? Number(ass.contract_percentage) : 100
           })
         }
-        if (validIndicatorIds.has(ass.indicator_id)) {
-          if (!assessedCountMap[ass.employee_id]) {
-            assessedCountMap[ass.employee_id] = new Set()
+        if (ass.is_partial_duration !== null && ass.is_partial_duration !== undefined) {
+          const prevPd = partialDurationMap.get(compositeKey)
+          if (!prevPd || (!prevPd.is_partial_duration && Boolean(ass.is_partial_duration))) {
+            partialDurationMap.set(compositeKey, {
+              is_partial_duration: Boolean(ass.is_partial_duration),
+              partial_duration_percentage: ass.partial_duration_percentage !== null && ass.partial_duration_percentage !== undefined ? Number(ass.partial_duration_percentage) : 100
+            })
           }
-          assessedCountMap[ass.employee_id].add(ass.indicator_id)
+        }
+        if (validIndicatorIds.has(ass.indicator_id)) {
+          if (!assessedCountMap[compositeKey]) {
+            assessedCountMap[compositeKey] = new Set()
+          }
+          assessedCountMap[compositeKey].add(ass.indicator_id)
         }
       })
 
       // BPJS fallback for same-schema units when viewing UMUM:
       // If an employee in a 'same' schema unit has no UMUM assessments, use BPJS data
       if (revenueType === 'umum') {
-        const empsMissingUmum = directEmps
-          .filter((emp: any) => {
-            const schemaMode = unitSchemaMap.get(emp.unit_id)
-            return schemaMode !== 'different' && !assessedCountMap[emp.id]
-          })
-          .map((emp: any) => emp.id)
+        const empsMissingUmum = Array.from(new Set(
+          directEmps
+            .filter((emp: any) => {
+              const schemaMode = unitSchemaMap.get(emp.unit_id)
+              return schemaMode !== 'different' && !assessedCountMap[`${emp.id}:${emp.unit_id}`]
+            })
+            .map((emp: any) => emp.id)
+        ))
 
         if (empsMissingUmum.length > 0) {
           const bpjsFallback = await fetchAllRows(
@@ -330,10 +446,12 @@ export async function GET(request: NextRequest) {
           )
           bpjsFallback?.forEach((ass: any) => {
             if (validIndicatorIds.has(ass.indicator_id)) {
-              if (!assessedCountMap[ass.employee_id]) {
-                assessedCountMap[ass.employee_id] = new Set()
+              const indUnitId = indToUnitMap.get(ass.indicator_id)
+              const compositeKey = indUnitId ? `${ass.employee_id}:${indUnitId}` : ass.employee_id
+              if (!assessedCountMap[compositeKey]) {
+                assessedCountMap[compositeKey] = new Set()
               }
-              assessedCountMap[ass.employee_id].add(ass.indicator_id)
+              assessedCountMap[compositeKey].add(ass.indicator_id)
             }
           })
         }
@@ -341,8 +459,9 @@ export async function GET(request: NextRequest) {
 
 
       employeesData = directEmps.map((emp: any) => {
+        const compositeKey = `${emp.id}:${emp.unit_id}`
         const totalInd = indicatorCountMap[emp.unit_id] || 0
-        const assessedInd = assessedCountMap[emp.id]?.size || 0
+        const assessedInd = assessedCountMap[compositeKey]?.size || 0
         let empStatus = 'Belum Dinilai'
         if (assessedInd > 0) {
           empStatus = (totalInd > 0 && assessedInd >= totalInd) ? 'Selesai' : 'Sebagian'
@@ -351,7 +470,7 @@ export async function GET(request: NextRequest) {
 
         const isMed = isMedicalUnit(emp.unit_id, (emp.m_units as any)?.name)
         const isPartialUnit = isPartialEligibleUnit(emp.unit_id, (emp.m_units as any)?.name) && (revenueType === 'bpjs' || revenueType === 'umum')
-        const cStatus = contractStatusMap.get(emp.id)
+        const cStatus = contractStatusMap.get(compositeKey)
 
         let isContract = false
         let contractPercentage = 100
@@ -371,6 +490,17 @@ export async function GET(request: NextRequest) {
             : (emp.contract_percentage !== undefined && emp.contract_percentage !== null ? Number(emp.contract_percentage) : 100)
         }
 
+        const pdStatus = partialDurationMap.get(compositeKey)
+        const isMultiUnitSplit = Boolean(emp.is_secondary_unit || emp.has_secondary_unit)
+        const isPartialDuration = pdStatus
+          ? pdStatus.is_partial_duration
+          : isMultiUnitSplit
+        const partialDurationPercentage = pdStatus && pdStatus.partial_duration_percentage !== undefined && pdStatus.partial_duration_percentage !== null
+          ? pdStatus.partial_duration_percentage
+          : (isMultiUnitSplit && emp.default_partial_duration_percentage !== undefined
+              ? emp.default_partial_duration_percentage
+              : 100)
+
         return {
           employee_id: emp.id,
           full_name: emp.full_name,
@@ -385,6 +515,11 @@ export async function GET(request: NextRequest) {
           contract_percentage: contractPercentage,
           is_partial: isPartialUnit ? isContract : false,
           partial_percentage: isPartialUnit ? contractPercentage : 100,
+          is_partial_duration: isPartialDuration,
+          partial_duration_percentage: partialDurationPercentage,
+          is_secondary_unit: Boolean(emp.is_secondary_unit),
+          has_secondary_unit: Boolean(emp.has_secondary_unit),
+          assignment_notes: emp.assignment_notes || null,
           role: emp.role
         }
       })

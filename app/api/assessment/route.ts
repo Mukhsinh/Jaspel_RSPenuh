@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { invalidateCache } from '@/lib/utils/server-cache'
 import { isMedicalUnit, isPartialEligibleUnit } from '@/lib/utils/medical-unit'
+import {
+  fetchPeriodSecondaryAssignments,
+  isEmployeeInUnitForPeriod
+} from '@/lib/services/employee-period-assignment.service'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +25,8 @@ interface Assessment {
   revenue_type?: string
   is_contract?: boolean
   contract_percentage?: number
+  is_partial_duration?: boolean
+  partial_duration_percentage?: number
   created_at?: string
   updated_at?: string
 }
@@ -171,6 +177,8 @@ async function upsertAssessment(
     revenue_type: revType,
     is_contract: assessment.is_contract ?? false,
     contract_percentage: assessment.contract_percentage !== undefined && assessment.contract_percentage !== null ? Number(assessment.contract_percentage) : 100,
+    is_partial_duration: assessment.is_partial_duration ?? false,
+    partial_duration_percentage: assessment.partial_duration_percentage !== undefined && assessment.partial_duration_percentage !== null ? Number(assessment.partial_duration_percentage) : 100,
     updated_at: new Date().toISOString()
   }
 
@@ -291,6 +299,8 @@ async function upsertAssessment(
         revenue_type: revType,
         is_contract: assessment.is_contract ?? false,
         contract_percentage: assessment.contract_percentage !== undefined && assessment.contract_percentage !== null ? Number(assessment.contract_percentage) : 100,
+        is_partial_duration: assessment.is_partial_duration ?? false,
+        partial_duration_percentage: assessment.partial_duration_percentage !== undefined && assessment.partial_duration_percentage !== null ? Number(assessment.partial_duration_percentage) : 100,
         updated_at: new Date().toISOString()
       }
 
@@ -432,6 +442,7 @@ export async function GET(request: NextRequest) {
     const employeeId = searchParams.get('employee_id')
     const period = searchParams.get('period')
     const revenueType = searchParams.get('revenue_type') || 'bpjs'
+    const requestedUnitId = searchParams.get('unit_id')
 
     if (!employeeId || !period) {
       return NextResponse.json(
@@ -448,28 +459,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Employee record not found' }, { status: 404 })
     }
 
-    // Enforce unit isolation for unit managers (respecting period snapshot)
+    // Enforce unit isolation for unit managers (respecting period snapshot AND secondary assignments)
+    let managerUnitId = currentEmployee.unit_id
     if (currentEmployee.role === 'unit_manager') {
-      let targetUnitId: string | null = null
-      if (period) {
-        const { data: snapTarget } = await adminClient
-          .from('t_employee_period_snapshots')
-          .select('unit_id')
-          .eq('period', period)
-          .eq('employee_id', employeeId)
-          .maybeSingle()
-        if (snapTarget?.unit_id) targetUnitId = snapTarget.unit_id
-      }
-      if (!targetUnitId) {
-        const { data: targetEmployee } = await adminClient
-          .from('m_employees')
-          .select('unit_id')
-          .eq('id', employeeId)
-          .single()
-        targetUnitId = targetEmployee?.unit_id || null
-      }
-
-      let managerUnitId = currentEmployee.unit_id
       if (period) {
         const { data: snapManager } = await adminClient
           .from('t_employee_period_snapshots')
@@ -480,24 +472,13 @@ export async function GET(request: NextRequest) {
         if (snapManager?.unit_id) managerUnitId = snapManager.unit_id
       }
 
-      if (!targetUnitId || targetUnitId !== managerUnitId) {
+      const canAccess = await isEmployeeInUnitForPeriod(adminClient, period, employeeId, managerUnitId)
+      if (!canAccess) {
         return NextResponse.json(
           { error: 'You can only view assessments for employees in your unit' },
           { status: 403 }
         )
       }
-    }
-
-    const { data: assessments, error: fetchErr } = await adminClient
-      .from('t_kpi_assessments')
-      .select('*')
-      .eq('employee_id', employeeId)
-      .eq('period', period)
-      .or(`revenue_type.eq.${revenueType},revenue_type.is.null`)
-      .order('created_at')
-
-    if (fetchErr) {
-      throw new Error(`Failed to fetch assessments: ${fetchErr.message}`)
     }
 
     // Get employee contract / partial status if available (checking period snapshot first)
@@ -520,7 +501,45 @@ export async function GET(request: NextRequest) {
       empRecord = masterEmp
     }
 
-    const isPartialUnit = isPartialEligibleUnit(empRecord?.unit_id) && (revenueType === 'bpjs' || revenueType === 'umum')
+    const effectiveUnitId =
+      requestedUnitId && requestedUnitId !== 'all'
+        ? requestedUnitId
+        : (currentEmployee.role === 'unit_manager' ? managerUnitId : empRecord?.unit_id)
+
+    const { data: rawAssessments, error: fetchErr } = await adminClient
+      .from('t_kpi_assessments')
+      .select('*, m_kpi_indicators(category_id, m_kpi_categories(unit_id))')
+      .eq('employee_id', employeeId)
+      .eq('period', period)
+      .or(`revenue_type.eq.${revenueType},revenue_type.is.null`)
+      .order('created_at')
+
+    if (fetchErr) {
+      throw new Error(`Failed to fetch assessments: ${fetchErr.message}`)
+    }
+
+    // Scope assessments to effectiveUnitId so multi-unit employees don't mix unit A and unit B scores/percentages
+    const assessments = (rawAssessments || []).filter((a: any) => {
+      if (!effectiveUnitId) return true
+      const ind = Array.isArray(a.m_kpi_indicators) ? a.m_kpi_indicators[0] : a.m_kpi_indicators
+      const cat = Array.isArray(ind?.m_kpi_categories) ? ind.m_kpi_categories[0] : ind?.m_kpi_categories
+      const catUnitId = cat?.unit_id
+      return !catUnitId || catUnitId === effectiveUnitId
+    })
+
+    // Check secondary unit assignments for this employee in this period
+    const secondaryAssignments = await fetchPeriodSecondaryAssignments(adminClient, period, { employeeId })
+    const matchingSecondary = effectiveUnitId
+      ? secondaryAssignments.find(a => a.unit_id === effectiveUnitId)
+      : undefined
+    const isSecondaryUnit = Boolean(matchingSecondary)
+    const hasSecondaryUnit = !isSecondaryUnit && secondaryAssignments.length > 0
+    const secondarySum = secondaryAssignments.reduce((s, a) => s + Number(a.partial_duration_percentage || 0), 0)
+    const defaultSplitPct = isSecondaryUnit
+      ? Number(matchingSecondary!.partial_duration_percentage ?? 50)
+      : (hasSecondaryUnit ? Math.max(1, Number((100 - secondarySum).toFixed(2))) : 100)
+
+    const isPartialUnit = isPartialEligibleUnit(effectiveUnitId) && (revenueType === 'bpjs' || revenueType === 'umum')
     const contractAssessment = assessments?.find((a: any) => a.is_contract !== null && a.is_contract !== undefined)
 
     let isContract = false
@@ -538,10 +557,30 @@ export async function GET(request: NextRequest) {
         : (empRecord?.contract_percentage !== null && empRecord?.contract_percentage !== undefined ? Number(empRecord.contract_percentage) : 100)
     }
 
+    const partialDurationAssessment =
+      assessments?.find((a: any) => a.is_partial_duration === true) ||
+      assessments?.find((a: any) => a.is_partial_duration !== null && a.is_partial_duration !== undefined)
+
+    const isMultiUnit = isSecondaryUnit || hasSecondaryUnit
+    const isPartialDuration = partialDurationAssessment
+      ? Boolean(partialDurationAssessment.is_partial_duration)
+      : isMultiUnit
+    const partialDurationPercentage =
+      partialDurationAssessment &&
+      partialDurationAssessment.partial_duration_percentage !== null &&
+      partialDurationAssessment.partial_duration_percentage !== undefined
+        ? Number(partialDurationAssessment.partial_duration_percentage)
+        : (isMultiUnit ? defaultSplitPct : 100)
+
     return NextResponse.json({
       assessments: assessments || [],
       is_contract: isContract,
-      contract_percentage: contractPercentage
+      contract_percentage: contractPercentage,
+      is_partial_duration: isPartialDuration,
+      partial_duration_percentage: partialDurationPercentage,
+      is_secondary_unit: isSecondaryUnit,
+      has_secondary_unit: hasSecondaryUnit,
+      default_partial_duration_percentage: defaultSplitPct
     }, {
       headers: {
         'Cache-Control': 'no-store, no-cache, max-age=0, must-revalidate'
@@ -657,6 +696,81 @@ export async function POST(request: NextRequest) {
       targetEmps?.forEach((e: any) => empUnitMap.set(e.id, e))
     }
 
+    // Also check if rawBody.unit_id is provided (for secondary unit assessments)
+    const explicitUnitId = rawBody?.unit_id as string | undefined
+    if (explicitUnitId) {
+      const { data: expUnit } = await adminClient
+        .from('m_units')
+        .select('id, kpi_schema_mode, name')
+        .eq('id', explicitUnitId)
+        .maybeSingle()
+      if (expUnit) {
+        for (const empId of uniqueEmpIds) {
+          empUnitMap.set(empId as string, {
+            id: empId,
+            unit_id: expUnit.id,
+            m_units: expUnit
+          })
+        }
+      }
+    }
+
+    // Validate multi-unit partial duration total <= 100% when employee has secondary assignments in this period
+    for (const empId of uniqueEmpIds) {
+      const empIdStr = empId as string
+      const secAssignments = await fetchPeriodSecondaryAssignments(adminClient, samplePeriod, { employeeId: empIdStr })
+      if (secAssignments.length > 0) {
+        const empItems = itemsToProcess.filter((i: any) => i.employee_id === empIdStr)
+        const itemWithPD = empItems.find((i: any) => i.is_partial_duration !== undefined) ||
+          (rawBody?.employee_id === empIdStr && rawBody?.is_partial_duration !== undefined ? rawBody : null)
+
+        if (itemWithPD) {
+          const isPD = Boolean(itemWithPD.is_partial_duration)
+          const newPct = isPD ? Number(itemWithPD.partial_duration_percentage ?? 50) : 100
+          const currentUnitId = explicitUnitId || empUnitMap.get(empIdStr)?.unit_id
+
+          if (!isPD || newPct >= 100) {
+            return NextResponse.json({
+              error: `Pegawai ini terdaftar di lebih dari 1 unit kerja pada periode ${samplePeriod}. Wajib menggunakan mode Durasi Tidak Penuh (< 100%) agar total lintas unit tidak melebihi 100%.`
+            }, { status: 400 })
+          }
+
+          // Compute other units' percentages (check saved assessments in other units, fallback to assignment percentage)
+          const targetRev = itemsToProcess[0]?.revenue_type || 'bpjs'
+          const { data: otherAssRows } = await adminClient
+            .from('t_kpi_assessments')
+            .select('indicator_id, is_partial_duration, partial_duration_percentage, m_kpi_indicators(category_id, m_kpi_categories(unit_id))')
+            .eq('employee_id', empIdStr)
+            .eq('period', samplePeriod)
+            .eq('revenue_type', targetRev)
+
+          const otherUnitPctMap = new Map<string, number>()
+          for (const row of (otherAssRows || [])) {
+            const ind = Array.isArray(row.m_kpi_indicators) ? row.m_kpi_indicators[0] : row.m_kpi_indicators
+            const cat = Array.isArray(ind?.m_kpi_categories) ? ind.m_kpi_categories[0] : ind?.m_kpi_categories
+            const uId = cat?.unit_id
+            if (uId && uId !== currentUnitId && row.is_partial_duration && row.partial_duration_percentage !== null && row.partial_duration_percentage !== undefined) {
+              otherUnitPctMap.set(uId, Number(row.partial_duration_percentage))
+            }
+          }
+
+          // Fill in any unassessed secondary units with their configured assignment percentage
+          for (const a of secAssignments) {
+            if (a.unit_id !== currentUnitId && !otherUnitPctMap.has(a.unit_id)) {
+              otherUnitPctMap.set(a.unit_id, Number(a.partial_duration_percentage || 0))
+            }
+          }
+
+          const otherTotal = Array.from(otherUnitPctMap.values()).reduce((s, v) => s + v, 0)
+          if (newPct + otherTotal > 100.01) {
+            return NextResponse.json({
+              error: `Total persentase Durasi Tidak Penuh lintas unit (${newPct}% + ${otherTotal}% = ${(newPct + otherTotal).toFixed(2)}%) melebihi 100%. Silakan sesuaikan persentase agar total maksimal 100%.`
+            }, { status: 400 })
+          }
+        }
+      }
+    }
+
     // Optimization: Batch fetch existing assessment IDs for this period to eliminate N+1 queries
     const { data: existingRecords } = await adminClient
       .from('t_kpi_assessments')
@@ -737,6 +851,8 @@ export async function POST(request: NextRequest) {
         ...item,
         is_contract: item.is_contract !== undefined ? item.is_contract : (rawBody.is_contract !== undefined ? rawBody.is_contract : undefined),
         contract_percentage: item.contract_percentage !== undefined ? item.contract_percentage : (rawBody.contract_percentage !== undefined ? rawBody.contract_percentage : undefined),
+        is_partial_duration: item.is_partial_duration !== undefined ? item.is_partial_duration : (rawBody.is_partial_duration !== undefined ? rawBody.is_partial_duration : undefined),
+        partial_duration_percentage: item.partial_duration_percentage !== undefined ? item.partial_duration_percentage : (rawBody.partial_duration_percentage !== undefined ? rawBody.partial_duration_percentage : undefined),
         assessor_id: currentEmployee.id
       }
 
@@ -794,17 +910,27 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Update employee contract / partial status if specified in assessment payload
+    // Update employee contract / partial / partial duration status if specified in assessment payload
+    // IMPORTANT: Scope updates strictly to the indicator_ids of the unit being assessed,
+    // so multi-unit (Durasi Tidak Penuh) employees do not overwrite their other unit's percentage!
     for (const empId of uniqueEmpIds) {
-      const itemWithContract = itemsToProcess.find((i: any) => i.employee_id === empId && i.is_contract !== undefined) || (rawBody.employee_id === empId ? rawBody : null)
-      if (itemWithContract && itemWithContract.is_contract !== undefined) {
+      const empItems = itemsToProcess.filter((i: any) => i.employee_id === empId)
+      const empIndicatorIds = Array.from(new Set(empItems.map((i: any) => i.indicator_id).filter(Boolean)))
+      const empUmumIndicatorIds = Array.from(new Set(
+        empIndicatorIds.map((id: any) => bpjsToUmumIndMap.get(id) || id).filter(Boolean)
+      ))
+
+      const itemWithContract = empItems.find((i: any) => i.is_contract !== undefined) || (rawBody.employee_id === empId ? rawBody : null)
+      const itemWithPartialDuration = empItems.find((i: any) => i.is_partial_duration !== undefined) || (rawBody.employee_id === empId && rawBody.is_partial_duration !== undefined ? rawBody : null)
+      const targetRev = itemsToProcess[0]?.revenue_type || 'bpjs'
+
+      if (itemWithContract && itemWithContract.is_contract !== undefined && empIndicatorIds.length > 0) {
         try {
           const empRec = empUnitMap.get(empId)
           const unitData = Array.isArray(empRec?.m_units) ? empRec.m_units[0] : empRec?.m_units
-          const isMedical = isMedicalUnit(empRec?.unit_id, unitData?.name)
-          const targetRev = itemsToProcess[0]?.revenue_type || 'bpjs'
+          const isMedical = isMedicalUnit(rawBody.unit_id || empRec?.unit_id, unitData?.name)
 
-          // Sync across assessment records for this employee, period, and revenue_type
+          // Sync across assessment records for this employee, period, revenue_type, and unit's indicators
           await adminClient
             .from('t_kpi_assessments')
             .update({
@@ -814,6 +940,7 @@ export async function POST(request: NextRequest) {
             .eq('employee_id', empId)
             .eq('period', samplePeriod)
             .eq('revenue_type', targetRev)
+            .in('indicator_id', empIndicatorIds)
 
           // Only sync to master m_employees if it is the MEDIS unit
           // Units like KEPERAWATAN, RADIOLOGI, REKAM MEDIK in UMUM must NOT touch master m_employees!
@@ -828,6 +955,40 @@ export async function POST(request: NextRequest) {
           }
         } catch (cErr) {
           console.warn('Failed to sync contract status:', cErr)
+        }
+      }
+
+      if (itemWithPartialDuration && itemWithPartialDuration.is_partial_duration !== undefined && empIndicatorIds.length > 0) {
+        try {
+          const pdPayload = {
+            is_partial_duration: Boolean(itemWithPartialDuration.is_partial_duration),
+            partial_duration_percentage: Number(
+              itemWithPartialDuration.partial_duration_percentage !== undefined &&
+              itemWithPartialDuration.partial_duration_percentage !== null
+                ? itemWithPartialDuration.partial_duration_percentage
+                : 100
+            )
+          }
+
+          await adminClient
+            .from('t_kpi_assessments')
+            .update(pdPayload)
+            .eq('employee_id', empId)
+            .eq('period', samplePeriod)
+            .eq('revenue_type', targetRev)
+            .in('indicator_id', empIndicatorIds)
+
+          if (applyToUmum && targetRev === 'bpjs' && empUmumIndicatorIds.length > 0) {
+            await adminClient
+              .from('t_kpi_assessments')
+              .update(pdPayload)
+              .eq('employee_id', empId)
+              .eq('period', samplePeriod)
+              .eq('revenue_type', 'umum')
+              .in('indicator_id', empUmumIndicatorIds)
+          }
+        } catch (pdErr) {
+          console.warn('Failed to sync partial duration status:', pdErr)
         }
       }
     }

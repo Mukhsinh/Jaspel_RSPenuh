@@ -158,6 +158,14 @@ export interface Pegawai {
     name: string
     code: string
   }
+  secondary_assignments?: Array<{
+    id: string
+    unit_id: string
+    unit_name: string
+    partial_duration_percentage: number
+    assignment_type?: string
+    notes?: string | null
+  }>
 }
 
 export interface UserMetadata {

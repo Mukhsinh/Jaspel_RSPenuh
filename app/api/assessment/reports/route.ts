@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { isMedicalUnit, isPartialEligibleUnit } from '@/lib/utils/medical-unit'
 import { calculateCategoryScore, calculateTotalScore } from '@/lib/utils/score-calculator'
 import { getCachedKpiMetadata } from '@/lib/utils/server-cache'
+import { fetchPeriodSecondaryAssignments } from '@/lib/services/employee-period-assignment.service'
 
 async function getUserEmployee(adminClient: any, user: any) {
   const isSuperAdmin =
@@ -261,10 +262,44 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
     return true
   })
 
-  const employeesData = validEmployees.map((e: any) => ({
+  const employeesData: any[] = validEmployees.map((e: any) => ({
     ...e,
     id: useSnapshot ? e.employee_id : e.id
   }))
+
+  // Include active secondary unit assignments for this period
+  const secAssignments = await fetchPeriodSecondaryAssignments(supabase, period, {
+    unitId: effectiveUnitId && effectiveUnitId !== 'all' ? effectiveUnitId : null
+  })
+  if (secAssignments.length > 0) {
+    const existingKeys = new Set(employeesData.map((e: any) => `${e.id}:${e.unit_id}`))
+    const neededIds = Array.from(new Set(secAssignments.filter(a => !existingKeys.has(`${a.employee_id}:${a.unit_id}`)).map(a => a.employee_id)))
+    if (neededIds.length > 0) {
+      const { data: secEmps } = await supabase
+        .from('m_employees')
+        .select('id, full_name, role, is_active')
+        .in('id', neededIds)
+        .eq('is_active', true)
+      const secMap = new Map((secEmps || []).map((e: any) => [e.id, e]))
+      for (const a of secAssignments) {
+        const key = `${a.employee_id}:${a.unit_id}`
+        if (existingKeys.has(key)) continue
+        const info: any = secMap.get(a.employee_id)
+        if (!info || info.role === 'superadmin' || info.role === 'superadmin_kepegawaian') continue
+        existingKeys.add(key)
+        employeesData.push({
+          id: a.employee_id,
+          employee_id: a.employee_id,
+          full_name: info.full_name,
+          unit_id: a.unit_id,
+          is_active: true,
+          m_units: a.m_units || undefined,
+          is_secondary_unit: true,
+          default_partial_duration_percentage: a.partial_duration_percentage
+        })
+      }
+    }
+  }
 
   if (!employeesData || employeesData.length === 0) {
     return NextResponse.json({
@@ -364,7 +399,7 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
   const rawAssessmentData = await batchedIn(
     supabase,
     't_kpi_assessments',
-    `employee_id, indicator_id, score, realization_value, achievement_percentage, is_contract, contract_percentage`,
+    `employee_id, indicator_id, score, realization_value, achievement_percentage, is_contract, contract_percentage, is_partial_duration, partial_duration_percentage`,
     'employee_id',
     empIds,
     q => q.eq('period', period).or(`revenue_type.eq.${revenueType},revenue_type.is.null`).is('sub_indicator_id', null),
@@ -463,6 +498,8 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
         unit_name: meta?.unit_name || assessment.m_employees?.m_units?.name || 'N/A',
         is_contract: assessment.is_contract,
         contract_percentage: assessment.contract_percentage,
+        is_partial_duration: assessment.is_partial_duration,
+        partial_duration_percentage: assessment.partial_duration_percentage,
         scores: [],
         p1_scores: [],
         p2_scores: [],
@@ -470,6 +507,10 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
       })
     }
     const empData = employeeScores.get(employeeId)
+    if (assessment.is_partial_duration === true && !empData.is_partial_duration) {
+      empData.is_partial_duration = true
+      empData.partial_duration_percentage = assessment.partial_duration_percentage
+    }
     if (!isPriority) {
       empData.scores.push(score)
       if (category === 'p1') empData.p1_scores.push(score)
@@ -507,9 +548,16 @@ async function getAssessmentReport(supabase: any, currentEmp: any, period: strin
         ? (Math.max(0, pct) / 100)
         : ((isPartial && isContract) ? (Math.max(0, pct) / 100) : 1);
 
-      const p1 = round2(calculateCategoryScore(data.p1_scores, isMedical) * contractMultiplier);
-      const p2 = round2(calculateCategoryScore(data.p2_scores, isMedical) * contractMultiplier);
-      const p3 = round2(calculateCategoryScore(data.p3_scores, isMedical) * contractMultiplier);
+      const isPartialDuration = Boolean(data.is_partial_duration);
+      const pdPct = data.partial_duration_percentage !== null && data.partial_duration_percentage !== undefined && !isNaN(Number(data.partial_duration_percentage))
+        ? Number(data.partial_duration_percentage)
+        : 100;
+      const partialDurationMultiplier = isPartialDuration ? (Math.max(0, pdPct) / 100) : 1;
+      const totalMultiplier = contractMultiplier * partialDurationMultiplier;
+
+      const p1 = round2(calculateCategoryScore(data.p1_scores, isMedical) * totalMultiplier);
+      const p2 = round2(calculateCategoryScore(data.p2_scores, isMedical) * totalMultiplier);
+      const p3 = round2(calculateCategoryScore(data.p3_scores, isMedical) * totalMultiplier);
 
       const total_score = round2(calculateTotalScore(p1, p2, p3, isMedical));
 

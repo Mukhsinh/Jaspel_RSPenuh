@@ -181,7 +181,14 @@ function IncentiveTable({ data }: { data: any[] }) {
           {data.map((row: any, idx: number) => (
             <tr key={idx} className="hover:bg-gray-50 text-xs text-left">
               <td className="border p-2 whitespace-nowrap">{safeRender(row.employee_code || '-')}</td>
-              <td className="border p-2 font-medium min-w-[150px]">{safeRender(row.employee_name)}</td>
+              <td className="border p-2 font-medium min-w-[150px]">
+                <div>{safeRender(row.employee_name)}</div>
+                {row.is_partial_duration && (
+                  <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    Durasi Tidak Penuh ({row.partial_duration_percentage ?? 50}%)
+                  </span>
+                )}
+              </td>
               <td className="border p-2 whitespace-nowrap">{safeRender(row.unit)}</td>
               <td className="border p-2 text-right font-mono text-gray-700">{typeof row.unit_proportion === 'string' && row.unit_proportion.includes('%') ? row.unit_proportion : (row.unit_proportion ? `${Number(row.unit_proportion).toFixed(2)}%` : '-')}</td>
               <td className="border p-2 text-right font-mono text-gray-700">

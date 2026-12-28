@@ -130,6 +130,17 @@ export default function AssessmentFormDialog({
   )
   const [isPartial, setIsPartial] = useState<boolean>(false)
   const [partialPercentage, setPartialPercentage] = useState<number>(80)
+  const [isPartialDuration, setIsPartialDuration] = useState<boolean>(Boolean(employee?.is_partial_duration))
+  const [partialDurationPercentage, setPartialDurationPercentage] = useState<number | ''>(
+    employee?.is_partial_duration && employee?.partial_duration_percentage !== undefined && employee?.partial_duration_percentage !== null
+      ? Number(employee.partial_duration_percentage)
+      : 50
+  )
+
+  const numericPartialDurationPct =
+    partialDurationPercentage === '' || isNaN(Number(partialDurationPercentage))
+      ? 0
+      : Math.max(0, Math.min(100, Number(partialDurationPercentage)))
 
   // Sync active revenue type when prop changes or dialog opens
   useEffect(() => {
@@ -157,6 +168,16 @@ export default function AssessmentFormDialog({
         setIsPartial(false)
         setPartialPercentage(80)
       }
+      const hasSavedPartialDuration = Boolean(employee?.is_partial_duration)
+      setIsPartialDuration(hasSavedPartialDuration)
+      setPartialDurationPercentage(
+        hasSavedPartialDuration &&
+        employee?.partial_duration_percentage !== undefined &&
+        employee?.partial_duration_percentage !== null &&
+        !isNaN(Number(employee.partial_duration_percentage))
+          ? Number(employee.partial_duration_percentage)
+          : 50
+      )
     }
   }, [revenueType, open, employee, isMedicalUnit])
 
@@ -203,10 +224,10 @@ export default function AssessmentFormDialog({
     setError(null)
     try {
       const [indicatorsResponse, assessmentsResponse] = await Promise.all([
-        fetch(`/api/assessment/indicators?employee_id=${employee.employee_id}&period=${period}&revenue_type=${revenueType}`, {
+        fetch(`/api/assessment/indicators?employee_id=${employee.employee_id}&unit_id=${employee.unit_id}&period=${period}&revenue_type=${revenueType}`, {
           cache: 'no-store'
         }),
-        fetch(`/api/assessment?employee_id=${employee.employee_id}&period=${period}&revenue_type=${revenueType}`, {
+        fetch(`/api/assessment?employee_id=${employee.employee_id}&unit_id=${employee.unit_id}&period=${period}&revenue_type=${revenueType}`, {
           cache: 'no-store'
         })
       ])
@@ -267,6 +288,30 @@ export default function AssessmentFormDialog({
           } else {
             setIsPartial(false)
             setPartialPercentage(80)
+          }
+        }
+
+        // Load Durasi Tidak Penuh (Partial Duration) for ALL units
+        if (data.is_partial_duration !== undefined && data.is_partial_duration !== null) {
+          const savedPD = Boolean(data.is_partial_duration)
+          setIsPartialDuration(savedPD)
+          if (savedPD && data.partial_duration_percentage !== null && data.partial_duration_percentage !== undefined) {
+            setPartialDurationPercentage(Number(data.partial_duration_percentage))
+          } else if (!savedPD) {
+            setPartialDurationPercentage(50)
+          }
+        } else {
+          const pdItem =
+            data.assessments?.find((item: any) => item.is_partial_duration === true) ||
+            data.assessments?.find((item: any) => item.is_partial_duration !== null && item.is_partial_duration !== undefined)
+          if (pdItem) {
+            const savedPD = Boolean(pdItem.is_partial_duration)
+            setIsPartialDuration(savedPD)
+            if (savedPD && pdItem.partial_duration_percentage !== null && pdItem.partial_duration_percentage !== undefined) {
+              setPartialDurationPercentage(Number(pdItem.partial_duration_percentage))
+            } else if (!savedPD) {
+              setPartialDurationPercentage(50)
+            }
           }
         }
 
@@ -502,9 +547,10 @@ export default function AssessmentFormDialog({
   }
 
   const getIndicatorDisplayedScore = (indicator: KPIIndicator, category: KPICategory, rawScore: number): number => {
+    const partialDurationMultiplier = isPartialDuration ? (numericPartialDurationPct / 100) : 1
     const isPriority = indicator.calculation_method === 'priority'
     if (isPriority) {
-      return rawScore
+      return rawScore > 0 ? round2(rawScore * partialDurationMultiplier) : rawScore
     }
 
     const isWeighted = !isMedicalUnit && category.is_weighted !== false
@@ -516,11 +562,11 @@ export default function AssessmentFormDialog({
     }
 
     const isPartialActive = showPartialFeature && isPartial
-    const effectiveMultiplier = isMedicalUnit && isContract
+    const baseMultiplier = isMedicalUnit && isContract
       ? (Math.max(0, !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 0) / 100)
       : (isPartialActive ? (Math.max(0, !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 0) / 100) : 1)
 
-    return round2(baseScore * effectiveMultiplier)
+    return round2(baseScore * baseMultiplier * partialDurationMultiplier)
   }
 
   const handleRealizationChange = (indicatorId: string, value: string, targetValue: number) => {
@@ -723,7 +769,9 @@ export default function AssessmentFormDialog({
             is_contract: isMedicalUnit ? isContract : (showPartialFeature ? isPartial : false),
             contract_percentage: isMedicalUnit
               ? (isContract ? (contractPercentage !== undefined && contractPercentage !== null && !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 100) : 100)
-              : (showPartialFeature ? (isPartial ? (partialPercentage !== undefined && partialPercentage !== null && !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 100) : 100) : 100)
+              : (showPartialFeature ? (isPartial ? (partialPercentage !== undefined && partialPercentage !== null && !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 100) : 100) : 100),
+            is_partial_duration: isPartialDuration,
+            partial_duration_percentage: isPartialDuration ? numericPartialDurationPct : 100
           }
         })
       )
@@ -740,7 +788,10 @@ export default function AssessmentFormDialog({
           contract_percentage: isMedicalUnit
             ? (isContract ? (contractPercentage !== undefined && contractPercentage !== null && !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 100) : 100)
             : (showPartialFeature ? (isPartial ? (partialPercentage !== undefined && partialPercentage !== null && !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 100) : 100) : 100),
-          employee_id: employee.employee_id
+          is_partial_duration: isPartialDuration,
+          partial_duration_percentage: isPartialDuration ? numericPartialDurationPct : 100,
+          employee_id: employee.employee_id,
+          unit_id: employee.unit_id
         })
       })
 
@@ -873,6 +924,8 @@ export default function AssessmentFormDialog({
                 contract_percentage: isMedicalUnit
                   ? (isContract ? (contractPercentage !== undefined && contractPercentage !== null && !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 100) : 100)
                   : (showPartialFeature ? (isPartial ? (partialPercentage !== undefined && partialPercentage !== null && !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 100) : 100) : 100),
+                is_partial_duration: isPartialDuration,
+                partial_duration_percentage: isPartialDuration ? numericPartialDurationPct : 100,
                 assessor_id: '' // API will handle this from session
               }
             })
@@ -888,7 +941,10 @@ export default function AssessmentFormDialog({
               contract_percentage: isMedicalUnit
                 ? (isContract ? (contractPercentage !== undefined && contractPercentage !== null && !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 100) : 100)
                 : (showPartialFeature ? (isPartial ? (partialPercentage !== undefined && partialPercentage !== null && !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 100) : 100) : 100),
-              employee_id: employee.employee_id
+              is_partial_duration: isPartialDuration,
+              partial_duration_percentage: isPartialDuration ? numericPartialDurationPct : 100,
+              employee_id: employee.employee_id,
+              unit_id: employee.unit_id
             })
           })
 
@@ -1009,22 +1065,24 @@ export default function AssessmentFormDialog({
           const pct = totalInd > 0 ? (filledInd / totalInd) * 100 : 0
 
           let totalSkorIndeks = 0;
-          let totalSkorPrioritas = 0;
+          let rawTotalSkorPrioritas = 0;
 
           // 1. Calculate Priority total across all categories
           categories.forEach(category => {
             category.indicators.forEach(indicator => {
               if (indicator.calculation_method === 'priority') {
                 const assessment = assessments[indicator.id]
-                totalSkorPrioritas += getIndicatorScore(indicator, assessment)
+                rawTotalSkorPrioritas += getIndicatorScore(indicator, assessment)
               }
             })
           })
 
           const isPartialActive = showPartialFeature && isPartial;
-          const effectiveMultiplier = isMedicalUnit && isContract
+          const partialDurationMultiplier = isPartialDuration ? (numericPartialDurationPct / 100) : 1;
+          const baseIndexMultiplier = isMedicalUnit && isContract
             ? (Math.max(0, !isNaN(Number(contractPercentage)) ? Number(contractPercentage) : 0) / 100)
             : (isPartialActive ? (Math.max(0, !isNaN(Number(partialPercentage)) ? Number(partialPercentage) : 0) / 100) : 1);
+          const effectiveMultiplier = baseIndexMultiplier * partialDurationMultiplier;
 
           const pCards = ['P1', 'P2', 'P3'].map((catCode) => {
             const category = categories.find(c => c.category === catCode)
@@ -1076,7 +1134,11 @@ export default function AssessmentFormDialog({
                     {formatDecimal(poinAkhir, 2)}
                   </div>
                   <div className="text-[10px] text-gray-400">
-                    {isMedicalUnit && isContract ? (
+                    {isPartialDuration ? (
+                      <span className="text-indigo-700 font-medium">
+                        Asli: {formatDecimal(rawPoinAkhir, 2)} (x {round2(effectiveMultiplier * 100)}%)
+                      </span>
+                    ) : isMedicalUnit && isContract ? (
                       <span className="text-amber-700 font-medium">Asli: {formatDecimal(rawPoinAkhir, 2)} (x {contractPercentage}%)</span>
                     ) : isPartialActive ? (
                       <span className="text-amber-700 font-medium">Asli: {formatDecimal(rawPoinAkhir, 2)} (x {partialPercentage}%)</span>
@@ -1090,7 +1152,9 @@ export default function AssessmentFormDialog({
           })
 
           const finalSkorIndeks = round2(totalSkorIndeks);
-          const finalSkorPrioritas = round2(totalSkorPrioritas);
+          const finalSkorPrioritas = round2(
+            rawTotalSkorPrioritas > 0 ? rawTotalSkorPrioritas * partialDurationMultiplier : rawTotalSkorPrioritas
+          );
 
           return (
             <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-4">
@@ -1135,6 +1199,11 @@ export default function AssessmentFormDialog({
                       Sebagian ({partialPercentage}%)
                     </div>
                   )}
+                  {isPartialDuration && (
+                    <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
+                      Durasi Tidak Penuh ({numericPartialDurationPct}%)
+                    </div>
+                  )}
                 </CardContent>
               </Card>
 
@@ -1149,6 +1218,11 @@ export default function AssessmentFormDialog({
                   <div className="text-lg font-bold text-purple-700">
                     {new Intl.NumberFormat('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(finalSkorPrioritas)}
                   </div>
+                  {isPartialDuration && (
+                    <div className="text-[10px] text-indigo-700 font-medium mt-0.5">
+                      Asli: {new Intl.NumberFormat('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(round2(rawTotalSkorPrioritas))} (x {numericPartialDurationPct}%)
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -1284,13 +1358,17 @@ export default function AssessmentFormDialog({
 
                             <div>
                               <Label className="text-sm font-medium">
-                                {showPartialFeature && isPartial ? 'Skor Sebagian' : 'Skor Dasar'}
+                                {isPartialDuration ? 'Skor (Durasi Tidak Penuh)' : (showPartialFeature && isPartial ? 'Skor Sebagian' : 'Skor Dasar')}
                               </Label>
                               <div className="mt-1 flex items-center gap-1.5">
                                 <Badge className={getAchievementBadge(displayedScore)}>
                                   {displayedScore.toFixed(2)}
                                 </Badge>
-                                {showPartialFeature && isPartial && (
+                                {isPartialDuration ? (
+                                  <span className="text-[10px] text-indigo-700 font-semibold">
+                                    (x{numericPartialDurationPct}%)
+                                  </span>
+                                ) : showPartialFeature && isPartial && (
                                   <span className="text-[10px] text-amber-700 font-semibold">
                                     (x{partialPercentage}%)
                                   </span>
@@ -1683,6 +1761,105 @@ export default function AssessmentFormDialog({
             )}
           </div>
         )}
+
+        {/* Fitur Durasi Tidak Penuh (Berlaku untuk SEMUA Unit Kerja) */}
+        <div className="flex flex-col gap-2 p-3.5 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-indigo-50 border-2 border-indigo-200 rounded-xl shadow-sm">
+          {(employee?.is_secondary_unit || employee?.has_secondary_unit) && (
+            <div className="flex items-center gap-2 text-xs text-purple-900 bg-purple-100/80 border border-purple-300 rounded-lg px-2.5 py-1.5">
+              <AlertCircle className="h-3.5 w-3.5 text-purple-700 shrink-0" />
+              <span>
+                <strong>Penugasan 2 Unit (Mutasi Tengah Bulan):</strong> Pegawai ini terdaftar di lebih dari 1 unit kerja pada periode ini.
+                Mode <strong>Durasi Tidak Penuh</strong> wajib aktif dengan total persentase lintas unit maksimal <strong>100%</strong>.
+              </span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="durasiTidakPenuhCheckbox"
+                checked={isPartialDuration}
+                onChange={(e) => {
+                  if ((employee?.is_secondary_unit || employee?.has_secondary_unit) && !e.target.checked) {
+                    toast.error('Pegawai penugasan 2 unit wajib mengaktifkan Durasi Tidak Penuh.')
+                    return
+                  }
+                  setIsPartialDuration(e.target.checked)
+                }}
+                disabled={isApproved || saving}
+                className="h-4 w-4 rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+              <label
+                htmlFor="durasiTidakPenuhCheckbox"
+                className="cursor-pointer select-none font-bold text-xs text-indigo-950"
+              >
+                Durasi Tidak Penuh
+              </label>
+            </div>
+
+            {isPartialDuration && (
+              <div className="flex flex-wrap items-center gap-2 pl-3 border-l border-indigo-300">
+                <span className="text-xs font-semibold text-indigo-900">
+                  Persentase:
+                </span>
+                <div className="relative flex items-center">
+                  <Input
+                    id="partialDurationPercentageInput"
+                    type="number"
+                    step="any"
+                    min="0"
+                    max="100"
+                    value={partialDurationPercentage}
+                    onChange={(e) => {
+                      const raw = e.target.value
+                      if (raw === '') {
+                        setPartialDurationPercentage('')
+                      } else {
+                        const val = parseFloat(raw)
+                        setPartialDurationPercentage(isNaN(val) ? '' : Math.max(0, Math.min(100, val)))
+                      }
+                    }}
+                    disabled={isApproved || saving}
+                    placeholder="50"
+                    className="h-7 w-20 text-xs bg-white text-center font-bold pr-5 border-indigo-400 focus:border-indigo-600 focus:ring-indigo-500 shadow-sm"
+                  />
+                  <span className="absolute right-2 text-xs font-bold text-gray-500 pointer-events-none">%</span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {[25, 50, 75].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setPartialDurationPercentage(preset)}
+                      disabled={isApproved || saving}
+                      className={cn(
+                        "text-[10px] px-1.5 py-0.5 rounded border font-medium transition-all",
+                        Number(partialDurationPercentage) === preset && partialDurationPercentage !== ''
+                          ? "bg-indigo-600 text-white border-indigo-600 font-bold"
+                          : "bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100"
+                      )}
+                    >
+                      {preset}%
+                    </button>
+                  ))}
+                </div>
+
+                <span className="text-[11px] text-indigo-800 font-medium italic">
+                  (Skor P1, P2, P3 dan Prioritas dikalikan {numericPartialDurationPct}%)
+                </span>
+              </div>
+            )}
+          </div>
+
+          {isPartialDuration && (
+            <Badge variant="outline" className="bg-indigo-100 text-indigo-900 border-indigo-400 text-xs font-bold">
+              Pengali Aktif: {(numericPartialDurationPct / 100).toFixed(2)}x
+            </Badge>
+          )}
+          </div>
+        </div>
 
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pt-4 border-t w-full">
           {activeRevenueType === 'bpjs' ? (

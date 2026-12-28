@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 
 import { getAuthenticatedUser } from '@/lib/supabase/auth-helper'
+import { isEmployeeInUnitForPeriod } from '@/lib/services/employee-period-assignment.service'
 
 export async function GET(request: NextRequest) {
   try {
@@ -72,6 +73,7 @@ export async function GET(request: NextRequest) {
     const employeeId = searchParams.get('employee_id')
     const period = searchParams.get('period')
     const revenueType = searchParams.get('revenue_type') || 'bpjs'
+    const requestedUnitId = searchParams.get('unit_id')
 
     if (!employeeId || !period) {
       return NextResponse.json(
@@ -80,10 +82,40 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    // Get employee's unit for the selected period (check period snapshot first to respect historical period unit assignments)
+    // Resolve manager's effective unit for this period if unit_manager
+    let managerUnitId = currentEmployee.unit_id
+    if (currentEmployee.role === 'unit_manager' && period) {
+      const { data: snapManager } = await adminClient
+        .from('t_employee_period_snapshots')
+        .select('unit_id')
+        .eq('period', period)
+        .eq('employee_id', currentEmployee.id)
+        .maybeSingle()
+      if (snapManager?.unit_id) {
+        managerUnitId = snapManager.unit_id
+      }
+    }
+
+    // Get employee's unit for the selected period.
+    // If requestedUnitId is provided (e.g. for multi-unit partial duration employees),
+    // verify the employee is assigned to that unit (primary OR secondary) in this period.
     let employeeUnitId: string | null = null
 
-    if (period) {
+    if (requestedUnitId && requestedUnitId !== 'all') {
+      const validForUnit = await isEmployeeInUnitForPeriod(adminClient, period, employeeId, requestedUnitId)
+      if (validForUnit) {
+        employeeUnitId = requestedUnitId
+      }
+    }
+
+    if (!employeeUnitId && currentEmployee.role === 'unit_manager' && managerUnitId) {
+      const validForManagerUnit = await isEmployeeInUnitForPeriod(adminClient, period, employeeId, managerUnitId)
+      if (validForManagerUnit) {
+        employeeUnitId = managerUnitId
+      }
+    }
+
+    if (!employeeUnitId && period) {
       const { data: snap } = await adminClient
         .from('t_employee_period_snapshots')
         .select('unit_id')
@@ -111,7 +143,7 @@ export async function GET(request: NextRequest) {
     }
 
     // Authorization check for unit managers
-    if (currentEmployee.role === 'unit_manager' && employeeUnitId !== currentEmployee.unit_id) {
+    if (currentEmployee.role === 'unit_manager' && employeeUnitId !== managerUnitId) {
       return NextResponse.json(
         { error: 'You can only view indicators for employees in your unit' },
         { status: 403 }

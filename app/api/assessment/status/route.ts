@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { getOrSetCache } from '@/lib/utils/server-cache'
+import { fetchPeriodSecondaryAssignments } from '@/lib/services/employee-period-assignment.service'
 
 /**
  * Paginated fetch to bypass Supabase's default 1000-row limit.
@@ -125,7 +126,7 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
     return true
   })
 
-  const directEmps = validDirectEmps.map((e: any) => {
+  const directEmps: any[] = validDirectEmps.map((e: any) => {
     const unit = Array.isArray(e.m_units) ? e.m_units[0] : e.m_units
     return {
       ...e,
@@ -134,6 +135,51 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
       m_units: unit || undefined
     }
   })
+
+  // Include active secondary unit assignments for this period
+  const secondaryAssignments = await fetchPeriodSecondaryAssignments(supabase, period, {
+    unitId: unitIdFilter && unitIdFilter !== '0' && unitIdFilter !== 'all' ? unitIdFilter : null
+  })
+  const matchingSecondary = secondaryAssignments.filter(a => !adminUnitIds.includes(a.unit_id))
+  if (matchingSecondary.length > 0) {
+    const existingKeys = new Set(directEmps.map((e: any) => `${e.id}:${e.unit_id}`))
+    const neededIds = Array.from(new Set(matchingSecondary.filter(a => !existingKeys.has(`${a.employee_id}:${a.unit_id}`)).map(a => a.employee_id)))
+    if (neededIds.length > 0) {
+      const infoMap = new Map<string, any>()
+      if (useSnapshot) {
+        const { data: snaps } = await supabase
+          .from('t_employee_period_snapshots')
+          .select('employee_id, full_name, role, is_active')
+          .eq('period', period)
+          .in('employee_id', neededIds)
+        for (const s of (snaps || [])) infoMap.set(s.employee_id, s)
+      }
+      const missingIds = neededIds.filter(id => !infoMap.has(id))
+      if (missingIds.length > 0) {
+        const { data: masters } = await supabase
+          .from('m_employees')
+          .select('id, full_name, role, is_active')
+          .in('id', missingIds)
+        for (const m of (masters || [])) infoMap.set(m.id, m)
+      }
+      for (const a of matchingSecondary) {
+        const key = `${a.employee_id}:${a.unit_id}`
+        if (existingKeys.has(key)) continue
+        const info = infoMap.get(a.employee_id)
+        if (!info || info.is_active === false || info.role === 'superadmin' || info.role === 'superadmin_kepegawaian') continue
+        existingKeys.add(key)
+        directEmps.push({
+          id: a.employee_id,
+          employee_id: a.employee_id,
+          full_name: info.full_name,
+          unit_id: a.unit_id,
+          role: info.role || 'employee',
+          is_active: true,
+          m_units: a.m_units || undefined
+        })
+      }
+    }
+  }
 
   if (directEmps && directEmps.length > 0) {
     // Step 1: Preload kpi unit schemas and active categories (cached)
@@ -159,6 +205,7 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
     const catToUnitMap = new Map(validCategories.map((c: any) => [c.id, c.unit_id]))
 
     let indicatorCountMap: Record<string, number> = {}
+    const indToUnitMap = new Map<string, string>()
     if (validCategoryIds.length > 0) {
       const allActiveIndicators = await getOrSetCache('m_kpi_indicators:active', 120_000, async () => {
         const { data } = await supabase
@@ -172,11 +219,14 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
         .filter((ind: any) => validCatSet.has(ind.category_id))
         .forEach((ind: any) => {
           const uId = catToUnitMap.get(ind.category_id) as string
-          if (uId) indicatorCountMap[uId] = (indicatorCountMap[uId] || 0) + 1
+          if (uId) {
+            indicatorCountMap[uId] = (indicatorCountMap[uId] || 0) + 1
+            indToUnitMap.set(ind.id, uId)
+          }
         })
     }
 
-    const directEmpIds = directEmps.map((e: any) => e.id)
+    const directEmpIds = Array.from(new Set(directEmps.map((e: any) => e.id)))
     const scopeKey = directEmpIds.length <= 200 ? `unit:${unitIdFilter || 'subset'}:${directEmpIds.length}` : 'all'
 
     const existingAssessments = await getOrSetCache(
@@ -199,20 +249,24 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
 
     const assessedCountMap: Record<string, Set<string>> = {}
     existingAssessments?.forEach((ass: any) => {
-      if (!assessedCountMap[ass.employee_id]) {
-        assessedCountMap[ass.employee_id] = new Set()
+      const indUnitId = indToUnitMap.get(ass.indicator_id)
+      const compositeKey = indUnitId ? `${ass.employee_id}:${indUnitId}` : ass.employee_id
+      if (!assessedCountMap[compositeKey]) {
+        assessedCountMap[compositeKey] = new Set()
       }
-      assessedCountMap[ass.employee_id].add(ass.indicator_id)
+      assessedCountMap[compositeKey].add(ass.indicator_id)
     })
 
     // BPJS fallback when viewing UMUM:
     // If an employee has no UMUM assessments (regardless of unit schema style), use BPJS data
     if (revenueType === 'umum') {
-      const empsMissingUmum = directEmps
-        .filter((emp: any) => {
-          return !assessedCountMap[emp.id]
-        })
-        .map((emp: any) => emp.id)
+      const empsMissingUmum = Array.from(new Set(
+        directEmps
+          .filter((emp: any) => {
+            return !assessedCountMap[`${emp.id}:${emp.unit_id}`]
+          })
+          .map((emp: any) => emp.id)
+      ))
 
       if (empsMissingUmum.length > 0) {
         const bpjsFallback = await fetchAllRows(
@@ -222,10 +276,12 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
           (q: any) => q.eq('period', period).eq('revenue_type', 'bpjs').in('employee_id', empsMissingUmum)
         )
         bpjsFallback?.forEach((ass: any) => {
-          if (!assessedCountMap[ass.employee_id]) {
-            assessedCountMap[ass.employee_id] = new Set()
+          const indUnitId = indToUnitMap.get(ass.indicator_id)
+          const compositeKey = indUnitId ? `${ass.employee_id}:${indUnitId}` : ass.employee_id
+          if (!assessedCountMap[compositeKey]) {
+            assessedCountMap[compositeKey] = new Set()
           }
-          assessedCountMap[ass.employee_id].add(ass.indicator_id)
+          assessedCountMap[compositeKey].add(ass.indicator_id)
         })
       }
     }
@@ -238,7 +294,7 @@ async function getAssessmentStatus(supabase: any, unitIdFilter: string | null, p
       )
       .map((emp: any) => {
         const totalInd = indicatorCountMap[emp.unit_id] || 0
-        const assessedInd = assessedCountMap[emp.id]?.size || 0
+        const assessedInd = assessedCountMap[`${emp.id}:${emp.unit_id}`]?.size || 0
         let empStatus = 'Belum Dinilai'
         if (assessedInd > 0) {
           empStatus = (totalInd > 0 && assessedInd >= totalInd) ? 'Selesai' : 'Sebagian'

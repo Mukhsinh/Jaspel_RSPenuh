@@ -333,7 +333,12 @@ export async function clearDraftEmployeePeriod(
       }
     }
 
-    // 2. Delete all employee snapshots for this draft period
+    // 2. Delete all employee snapshots and secondary unit assignments for this draft period
+    await adminClient
+      .from('t_employee_period_assignments')
+      .delete()
+      .eq('period', period)
+
     const { error: delSnapErr } = await adminClient
       .from('t_employee_period_snapshots')
       .delete()
@@ -641,6 +646,123 @@ export async function rotateEmployeeUnit(
   } catch (err: any) {
     console.error('rotateEmployeeUnit error:', err)
     return { success: false, error: err.message || 'Gagal memindahkan pegawai' }
+  }
+}
+
+/**
+ * Mid-month rotation with partial duration ('Durasi Tidak Penuh' across 2 units in the same period).
+ * Moves primary unit to newUnitId and registers the previous unit as a secondary assignment in t_employee_period_assignments.
+ */
+export async function rotateEmployeeWithPartialDuration(
+  period: string,
+  employeeId: string,
+  newUnitId: string,
+  oldUnitPercentage: number,
+  notes?: string,
+  createdBy?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const adminClient = await createAdminClient()
+
+    const pct = Number(oldUnitPercentage)
+    if (isNaN(pct) || pct <= 0 || pct >= 100) {
+      return {
+        success: false,
+        error: 'Persentase durasi di unit lama harus antara 1% hingga 99%.'
+      }
+    }
+
+    // 1. Check if period is locked
+    const { data: periodRow } = await adminClient
+      .from('t_employee_periods')
+      .select('is_locked, period_name')
+      .eq('period', period)
+      .maybeSingle()
+
+    if (periodRow?.is_locked) {
+      return {
+        success: false,
+        error: `Periode ${periodRow.period_name || period} telah dikunci dan tidak dapat diubah.`
+      }
+    }
+
+    // Resolve true employee_id
+    let actualEmployeeId = employeeId
+    const { data: snapById } = await adminClient
+      .from('t_employee_period_snapshots')
+      .select('employee_id')
+      .eq('id', employeeId)
+      .maybeSingle()
+
+    if (snapById?.employee_id) {
+      actualEmployeeId = snapById.employee_id
+    }
+
+    // Find current (old) unit for this period
+    let oldUnitId: string | null = null
+    const { data: currentSnap } = await adminClient
+      .from('t_employee_period_snapshots')
+      .select('unit_id')
+      .eq('period', period)
+      .eq('employee_id', actualEmployeeId)
+      .maybeSingle()
+
+    if (currentSnap?.unit_id) {
+      oldUnitId = currentSnap.unit_id
+    } else {
+      const { data: empMaster } = await adminClient
+        .from('m_employees')
+        .select('unit_id')
+        .eq('id', actualEmployeeId)
+        .maybeSingle()
+      oldUnitId = empMaster?.unit_id || null
+    }
+
+    if (!oldUnitId) {
+      return { success: false, error: 'Unit kerja asal pegawai tidak ditemukan.' }
+    }
+
+    if (oldUnitId === newUnitId) {
+      return { success: false, error: 'Unit tujuan sama dengan unit saat ini.' }
+    }
+
+    // 2. Rotate primary unit to newUnitId
+    const rotateRes = await rotateEmployeeUnit(period, actualEmployeeId, newUnitId)
+    if (!rotateRes.success) {
+      return rotateRes
+    }
+
+    // 3. Remove any stale secondary assignment pointing to newUnitId (since it's now primary)
+    await adminClient
+      .from('t_employee_period_assignments')
+      .delete()
+      .eq('period', period)
+      .eq('employee_id', actualEmployeeId)
+      .eq('unit_id', newUnitId)
+
+    // 4. Upsert oldUnitId as secondary assignment with partial duration percentage
+    const { error: assignErr } = await adminClient
+      .from('t_employee_period_assignments')
+      .upsert([{
+        period,
+        employee_id: actualEmployeeId,
+        unit_id: oldUnitId,
+        partial_duration_percentage: pct,
+        assignment_type: 'mutation',
+        notes: notes || `Mutasi tengah bulan (Unit lama ${pct}%, Unit baru ${100 - pct}%)`,
+        is_active: true,
+        created_by: createdBy || null,
+        updated_at: new Date().toISOString()
+      }], { onConflict: 'period,employee_id,unit_id' })
+
+    if (assignErr) {
+      throw assignErr
+    }
+
+    return { success: true }
+  } catch (err: any) {
+    console.error('rotateEmployeeWithPartialDuration error:', err)
+    return { success: false, error: err.message || 'Gagal memproses mutasi durasi tidak penuh' }
   }
 }
 

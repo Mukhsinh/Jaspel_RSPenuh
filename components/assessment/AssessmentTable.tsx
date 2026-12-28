@@ -144,15 +144,20 @@ export default function AssessmentTable({
           </TableHeader>
           <TableBody>
             {employees.map((employee) => (
-              <TableRow key={employee.employee_id}>
+              <TableRow key={`${employee.employee_id}:${employee.unit_id}`}>
                 <TableCell>
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 bg-gradient-to-br from-blue-500 to-blue-600 rounded-full flex items-center justify-center text-white text-sm font-semibold">
                       {employee.full_name.charAt(0).toUpperCase()}
                     </div>
                     <div>
-                      <div className="font-medium text-gray-900 flex items-center gap-2">
+                      <div className="font-medium text-gray-900 flex flex-wrap items-center gap-1.5">
                         <span>{employee.full_name}</span>
+                        {employee.is_secondary_unit && (
+                          <Badge variant="outline" className="bg-purple-100 text-purple-900 border-purple-300 text-[10px] py-0 px-2 font-semibold">
+                            Unit Tambahan / Mutasi
+                          </Badge>
+                        )}
                         {employee.is_contract && (
                           isPartialEligibleUnit(employee.unit_id, employee.unit_name) ? (
                             <Badge variant="outline" className="bg-amber-100 text-amber-900 border-amber-300 text-[10px] py-0 px-2 font-semibold">
@@ -163,6 +168,11 @@ export default function AssessmentTable({
                               Kontrak ({employee.contract_percentage !== undefined && employee.contract_percentage !== null ? employee.contract_percentage : 80}%)
                             </Badge>
                           )
+                        )}
+                        {employee.is_partial_duration && (
+                          <Badge variant="outline" className="bg-indigo-100 text-indigo-900 border-indigo-300 text-[10px] py-0 px-2 font-semibold">
+                            Durasi Tidak Penuh ({employee.partial_duration_percentage !== undefined && employee.partial_duration_percentage !== null ? employee.partial_duration_percentage : 50}%)
+                          </Badge>
                         )}
                       </div>
                     </div>

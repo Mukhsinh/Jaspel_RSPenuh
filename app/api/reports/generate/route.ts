@@ -4,6 +4,7 @@ import { getAuthenticatedUser } from '@/lib/supabase/auth-helper'
 import { isMedicalUnit, isPartialEligibleUnit } from '@/lib/utils/medical-unit'
 import { getTERCategory, getTERRate } from '@/lib/formulas/ter-lookup'
 import { getCachedKpiMetadata, getOrSetCache } from '@/lib/utils/server-cache'
+import { fetchPeriodSecondaryAssignments } from '@/lib/services/employee-period-assignment.service'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
@@ -406,7 +407,10 @@ export async function POST(request: NextRequest) {
         unitEmps = mEmps || []
       }
 
-      const empIds = unitEmps?.map(e => e.id) || []
+      const empIds = Array.from(new Set([
+        ...(unitEmps?.map(e => e.id) || []),
+        ...(await fetchPeriodSecondaryAssignments(supabase, period, { unitId })).map(a => a.employee_id)
+      ]))
       if (empIds.length > 0) {
         // Use all employee IDs for prerequisite check to avoid missing data if the sample doesn't have assessments
         assessmentQuery = assessmentQuery.in('employee_id', empIds)
@@ -431,9 +435,10 @@ export async function POST(request: NextRequest) {
 
     const _mergeIncentives = (list1: any[], list2: any[]) => {
       const mergedMap = new Map<string, any>();
-      for (const row of list1) mergedMap.set(row.employee_id || row.nik + row.employee_name, { ...row });
+      const getRowKey = (row: any) => `${row.employee_id || row.nik + row.employee_name}:${row.unit_id || row.unit || ''}`;
+      for (const row of list1) mergedMap.set(getRowKey(row), { ...row });
       for (const row of list2) {
-        const id = row.employee_id || row.nik + row.employee_name;
+        const id = getRowKey(row);
         const existing = mergedMap.get(id);
         if (existing) {
           const mergeIndexScore = (s1: any, s2: any) => {
@@ -476,6 +481,10 @@ export async function POST(request: NextRequest) {
             existing.unit_proportion = existing.unit_proportion || row.unit_proportion;
           }
 
+          if (row.is_partial_duration && !existing.is_partial_duration) {
+            existing.is_partial_duration = true;
+            existing.partial_duration_percentage = row.partial_duration_percentage;
+          }
           if (existing.assessment_details && row.assessment_details) {
             existing.assessment_details = [...existing.assessment_details, ...row.assessment_details];
           } else {
@@ -780,10 +789,11 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
         .neq('role', 'superadmin')
         .neq('role', 'superadmin_kepegawaian')
 
+  let targetUnitIdsForEmp: string[] | null = null
   if (unitId && unitId !== 'all') {
     empQuery = empQuery.eq('unit_id', unitId)
   } else if (employeeId && employeeId !== 'all') {
-    let targetUnitId: string | null = null
+    const unitIdSet = new Set<string>()
     if (useSnap) {
       const { data: targetSnap } = await supabase
         .from('t_employee_period_snapshots')
@@ -791,19 +801,26 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
         .eq('period', period)
         .eq('employee_id', employeeId)
         .maybeSingle()
-      targetUnitId = targetSnap?.unit_id || null
+      if (targetSnap?.unit_id) unitIdSet.add(targetSnap.unit_id)
     }
-    if (!targetUnitId) {
+    if (unitIdSet.size === 0) {
       const { data: targetEmp } = await supabase.from('m_employees').select('unit_id').eq('id', employeeId).maybeSingle()
-      targetUnitId = targetEmp?.unit_id || null
+      if (targetEmp?.unit_id) unitIdSet.add(targetEmp.unit_id)
     }
-    if (targetUnitId) {
-      empQuery = empQuery.eq('unit_id', targetUnitId)
+    const empSecAssignments = await fetchPeriodSecondaryAssignments(supabase, period, { employeeId })
+    for (const a of empSecAssignments) {
+      if (a.unit_id) unitIdSet.add(a.unit_id)
+    }
+    targetUnitIdsForEmp = Array.from(unitIdSet)
+    if (targetUnitIdsForEmp.length === 1) {
+      empQuery = empQuery.eq('unit_id', targetUnitIdsForEmp[0])
+    } else if (targetUnitIdsForEmp.length > 1) {
+      empQuery = empQuery.in('unit_id', targetUnitIdsForEmp)
     }
   }
 
   const { data: rawAllEmployees, error: allEmpError } = await empQuery.range(0, 9999)
-  const allEmployees = (rawAllEmployees || [])
+  const allEmployees: any[] = (rawAllEmployees || [])
     .filter((e: any) => {
       if (e.role === 'superadmin') return false
       if (e.is_active === false) return false
@@ -815,8 +832,94 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     })
     .map((e: any) => ({
       ...e,
-      id: useSnap ? e.employee_id : e.id
+      id: useSnap ? e.employee_id : e.id,
+      is_secondary_unit: false,
+      has_secondary_unit: false,
+      default_partial_duration_percentage: undefined as number | undefined
     }))
+
+  // Include active secondary unit assignments (Durasi Tidak Penuh / Mutasi Tengah Bulan)
+  const allPeriodSecAssignments = await fetchPeriodSecondaryAssignments(supabase, period, {
+    includeUnitDetails: true
+  })
+  const empSecPctSumMap = new Map<string, number>()
+  for (const a of allPeriodSecAssignments) {
+    empSecPctSumMap.set(
+      a.employee_id,
+      (empSecPctSumMap.get(a.employee_id) || 0) + Number(a.partial_duration_percentage || 0)
+    )
+  }
+
+  // Mark primary rows that also have secondary unit assignments in this period
+  for (const emp of allEmployees) {
+    const secSum = empSecPctSumMap.get(emp.id)
+    if (secSum && secSum > 0) {
+      emp.has_secondary_unit = true
+      emp.default_partial_duration_percentage = Math.max(1, Number((100 - secSum).toFixed(2)))
+    }
+  }
+
+  const scopedSecondary = allPeriodSecAssignments.filter(a => {
+    const uCode = String(a.m_units?.code || '').toUpperCase()
+    const uName = String(a.m_units?.name || '').toUpperCase()
+    if (uCode === 'ADMIN' || uCode === 'SUPERADMIN' || uName.includes('SUPERADMIN')) return false
+    if (unitId && unitId !== 'all') return a.unit_id === unitId
+    if (targetUnitIdsForEmp && targetUnitIdsForEmp.length > 0) return targetUnitIdsForEmp.includes(a.unit_id)
+    return true
+  })
+
+  if (scopedSecondary.length > 0) {
+    const existingEmpUnitKeys = new Set(allEmployees.map((e: any) => `${e.id}:${e.unit_id}`))
+    const neededSecEmpIds = Array.from(
+      new Set(
+        scopedSecondary
+          .filter(a => !existingEmpUnitKeys.has(`${a.employee_id}:${a.unit_id}`))
+          .map(a => a.employee_id)
+      )
+    )
+
+    if (neededSecEmpIds.length > 0) {
+      const secEmpInfoMap = new Map<string, any>()
+      if (useSnap) {
+        const { data: snapInfos } = await supabase
+          .from('t_employee_period_snapshots')
+          .select('*')
+          .eq('period', period)
+          .in('employee_id', neededSecEmpIds)
+        for (const s of (snapInfos || [])) {
+          secEmpInfoMap.set(s.employee_id, { ...s, id: s.employee_id })
+        }
+      }
+      const missingSecIds = neededSecEmpIds.filter(id => !secEmpInfoMap.has(id))
+      if (missingSecIds.length > 0) {
+        const { data: masterInfos } = await supabase
+          .from('m_employees')
+          .select('*')
+          .in('id', missingSecIds)
+        for (const m of (masterInfos || [])) {
+          secEmpInfoMap.set(m.id, m)
+        }
+      }
+
+      for (const a of scopedSecondary) {
+        const key = `${a.employee_id}:${a.unit_id}`
+        if (existingEmpUnitKeys.has(key)) continue
+        const info = secEmpInfoMap.get(a.employee_id)
+        if (!info || info.is_active === false || info.role === 'superadmin' || info.role === 'superadmin_kepegawaian') continue
+        existingEmpUnitKeys.add(key)
+        allEmployees.push({
+          ...info,
+          id: a.employee_id,
+          employee_id: a.employee_id,
+          unit_id: a.unit_id,
+          m_units: a.m_units,
+          is_secondary_unit: true,
+          has_secondary_unit: false,
+          default_partial_duration_percentage: Number(a.partial_duration_percentage ?? 50)
+        })
+      }
+    }
+  }
   console.log(`[Report] generateIncentiveReport: Fetched ${allEmployees?.length || 0} employees candidates for unit ${unitId}`)
 
   // Fetch unit proportions locked/snapshotted for this specific period
@@ -856,7 +959,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     return []
   }
 
-  const empIds = allEmployees.map((e: any) => e.id)
+  const empIds = Array.from(new Set(allEmployees.map((e: any) => e.id)))
   console.log(`[Report] Starting assessment fetch for ${empIds.length} employees in period ${period}`)
 
   // 3. Get assessments for the filtered employees in this period
@@ -864,8 +967,8 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
   // in memory (~65% less Supabase egress, 100% identical object structure & formulas!)
   const kpiMeta = await getCachedKpiMetadata(supabase)
 
-  const mainSelectFields = `id,employee_id,indicator_id,sub_indicator_id,revenue_type,score,weight_percentage,achievement_percentage,realization_value,created_at,updated_at,target_value,is_contract,contract_percentage`
-  const subSelectFields = `id,employee_id,indicator_id,score,realization_value,sub_indicator_id,revenue_type,is_contract,contract_percentage`
+  const mainSelectFields = `id,employee_id,indicator_id,sub_indicator_id,revenue_type,score,weight_percentage,achievement_percentage,realization_value,created_at,updated_at,target_value,is_contract,contract_percentage,is_partial_duration,partial_duration_percentage`
+  const subSelectFields = `id,employee_id,indicator_id,score,realization_value,sub_indicator_id,revenue_type,is_contract,contract_percentage,is_partial_duration,partial_duration_percentage`
 
   const attachIndicatorMeta = (rows: any[]) =>
     rows.map((r: any) => ({
@@ -1393,26 +1496,35 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     // Check contract status for Medis unit OR partial percentage for KEPERAWATAN, RADIOLOGI, REKAM MEDIK in BPJS & UMUM
     const isPartialUnit = isPartialEligibleUnit(uId, unitName) && (revenueType === 'bpjs' || revenueType === 'umum')
     let isContract = false
+    // Scope contract & partial duration checks strictly to assessments belonging to this unit (uId)
+    // so multi-unit (Durasi Tidak Penuh) employees keep independent percentages per unit.
+    const unitScopedAssessments = uId
+      ? rawEmpAssessments.filter((a: any) => {
+          const catUnit = a.m_kpi_indicators?.m_kpi_categories?.unit_id
+          return !catUnit || catUnit === uId
+        })
+      : rawEmpAssessments
+
+    const empRecForUnit = allEmployees.find((e: any) => e.id === empId && (!uId || e.unit_id === uId)) ||
+      allEmployees.find((e: any) => e.id === empId)
+
     let contractPercentage = 100
 
     if (isMedicalUnit) {
-      const assContract = rawEmpAssessments.find((a: any) => a.is_contract === true) || rawEmpAssessments.find((a: any) => a.is_contract !== null && a.is_contract !== undefined)
+      const assContract = unitScopedAssessments.find((a: any) => a.is_contract === true) || unitScopedAssessments.find((a: any) => a.is_contract !== null && a.is_contract !== undefined)
       if (assContract) {
         isContract = Boolean(assContract.is_contract)
         if (assContract.contract_percentage !== null && assContract.contract_percentage !== undefined) {
           contractPercentage = Number(assContract.contract_percentage)
         }
-      } else {
-        const empRec = allEmployees.find((e: any) => e.id === empId)
-        if (empRec) {
-          isContract = Boolean(empRec.is_contract)
-          if (empRec.contract_percentage !== null && empRec.contract_percentage !== undefined) {
-            contractPercentage = Number(empRec.contract_percentage)
-          }
+      } else if (empRecForUnit) {
+        isContract = Boolean(empRecForUnit.is_contract)
+        if (empRecForUnit.contract_percentage !== null && empRecForUnit.contract_percentage !== undefined) {
+          contractPercentage = Number(empRecForUnit.contract_percentage)
         }
       }
     } else if (isPartialUnit) {
-      const assPartial = rawEmpAssessments.find((a: any) => a.is_contract === true)
+      const assPartial = unitScopedAssessments.find((a: any) => a.is_contract === true)
       if (assPartial) {
         isContract = true
         if (assPartial.contract_percentage !== null && assPartial.contract_percentage !== undefined) {
@@ -1424,27 +1536,49 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     const isMultiplierActive = (isMedicalUnit && isContract) || (isPartialUnit && isContract)
     const contractMultiplier = isMultiplierActive ? (Math.max(0, contractPercentage) / 100) : 1
 
+    // Check Durasi Tidak Penuh (applies to ALL units: multiplies P1, P2, P3, and Priority)
+    let isPartialDuration = false
+    let partialDurationPercentage = 100
+    const assPartialDuration = unitScopedAssessments.find((a: any) => a.is_partial_duration === true)
+    if (assPartialDuration) {
+      isPartialDuration = true
+      if (assPartialDuration.partial_duration_percentage !== null && assPartialDuration.partial_duration_percentage !== undefined) {
+        partialDurationPercentage = Number(assPartialDuration.partial_duration_percentage)
+      }
+    } else if (empRecForUnit?.is_secondary_unit || empRecForUnit?.has_secondary_unit) {
+      isPartialDuration = true
+      partialDurationPercentage = Number(empRecForUnit.default_partial_duration_percentage ?? 50)
+    }
+    const partialDurationMultiplier = isPartialDuration ? (Math.max(0, partialDurationPercentage) / 100) : 1
+    const totalIndexMultiplier = contractMultiplier * partialDurationMultiplier
+
     const p1Res = calcCategoryScore('P1')
     const p2Res = calcCategoryScore('P2')
     const p3Res = calcCategoryScore('P3')
 
     const round2 = (num: number) => Number((Math.round((num + 1e-9) * 100) / 100).toFixed(2))
 
-    const p1 = round2(p1Res.indexScore * contractMultiplier)
-    const p2 = round2(p2Res.indexScore * contractMultiplier)
-    const p3 = round2(p3Res.indexScore * contractMultiplier)
+    const p1 = round2(p1Res.indexScore * totalIndexMultiplier)
+    const p2 = round2(p2Res.indexScore * totalIndexMultiplier)
+    const p3 = round2(p3Res.indexScore * totalIndexMultiplier)
 
-    const p1_priority = round2(p1Res.priorityScore)
-    const p2_priority = round2(p2Res.priorityScore)
-    const p3_priority = round2(p3Res.priorityScore)
+    const p1_priority = round2(p1Res.priorityScore * partialDurationMultiplier)
+    const p2_priority = round2(p2Res.priorityScore * partialDurationMultiplier)
+    const p3_priority = round2(p3Res.priorityScore * partialDurationMultiplier)
 
     const total_priority_score = round2(p1_priority + p2_priority + p3_priority)
+    totalActivityRupiah = round2(Number(totalActivityRupiah) * partialDurationMultiplier)
 
-    // Also adjust assessmentDetails scores for indexing indicators if contractMultiplier !== 1
-    if (isMultiplierActive && contractMultiplier !== 1) {
+    // Adjust assessmentDetails scores for indexing and positive priority indicators
+    if (totalIndexMultiplier !== 1 || partialDurationMultiplier !== 1) {
       for (const d of assessmentDetails) {
         if (!d.is_priority && !d.is_activity) {
-          d.score = round2(d.score * contractMultiplier)
+          if (totalIndexMultiplier !== 1) {
+            d.score = round2(d.score * totalIndexMultiplier)
+          }
+        } else if (!d.is_deduction && partialDurationMultiplier !== 1) {
+          d.score = round2(d.score * partialDurationMultiplier)
+          d.activity_value = round2(Number(d.activity_value || 0) * partialDurationMultiplier)
         }
       }
     }
@@ -1459,7 +1593,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
       const indName = a.m_kpi_indicators?.name || '-'
       const catName = a.m_kpi_indicators?.m_kpi_categories?.category || 'Lainnya'
       const baseScore = parseFloat(a.score) || 0
-      const adjScore = (isMultiplierActive && contractMultiplier !== 1) ? round2(baseScore * contractMultiplier) : baseScore
+      const adjScore = (totalIndexMultiplier !== 1) ? round2(baseScore * totalIndexMultiplier) : baseScore
       assessmentDetails.push({
         name: indName,
         category: catName,
@@ -1482,7 +1616,9 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
       totalDeductionRupiah: Number(totalDeductionRupiah),
       assessmentDetails,
       is_contract: isContract,
-      contract_percentage: contractPercentage
+      contract_percentage: contractPercentage,
+      is_partial_duration: isPartialDuration,
+      partial_duration_percentage: partialDurationPercentage
     }
   }
 
@@ -1502,6 +1638,8 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     assessmentDetails: any[];
     is_contract?: boolean;
     contract_percentage?: number;
+    is_partial_duration?: boolean;
+    partial_duration_percentage?: number;
   }>()
   const unitTotalScoresMap = new Map<string, number>()
   const unitTotalActivityMap = new Map<string, number>()
@@ -1519,7 +1657,8 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
 
     const scores = calcEmployeeTotalScore(emp.id, isMedical, uId, unitData?.name)
 
-    employeeScoresMap.set(emp.id, { emp, ...scores })
+    const scoreKey = `${emp.id}:${uId}`
+    employeeScoresMap.set(scoreKey, { emp, ...scores })
 
     const currentScoreSum = unitTotalScoresMap.get(uId) || 0
     unitTotalScoresMap.set(uId, Math.round((currentScoreSum + Number(scores.totalScore || 0)) * 100) / 100)
@@ -1678,31 +1817,34 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
   // --- Second pass: Calculate Gross/Net incentive per employee ---
   const report = []
 
-  // Determine which employees to include in the report
-  const reportEmployeeIds = new Set<string>()
+  // Determine which employee-unit pairs to include in the report
+  const reportEmployeeKeys = new Set<string>()
   for (const emp of allEmployees) {
-    const matchUnit = !unitId || unitId === 'all' || emp.unit_id === unitId
+    const unitData = Array.isArray(emp.m_units) ? emp.m_units[0] : emp.m_units
+    const empUnitId = unitData?.id || emp.unit_id
+    const matchUnit = !unitId || unitId === 'all' || empUnitId === unitId
     const matchEmp = !employeeId || employeeId === 'all' || emp.id === employeeId
-    if (matchUnit && matchEmp) {
-      reportEmployeeIds.add(emp.id)
+    if (matchUnit && matchEmp && empUnitId) {
+      reportEmployeeKeys.add(`${emp.id}:${empUnitId}`)
     }
   }
 
-  for (const [empId, data] of employeeScoresMap.entries()) {
-    if (!reportEmployeeIds.has(empId)) continue
+  for (const [scoreKey, data] of employeeScoresMap.entries()) {
+    if (!reportEmployeeKeys.has(scoreKey)) continue
 
     const { emp, p1, p2, p3, p1_priority, p2_priority, p3_priority, total_priority_score, totalScore, totalActivityRupiah, totalDeductionRupiah, assessmentDetails } = data
+    const empId = emp.id
+    const unitData = Array.isArray(emp.m_units) ? emp.m_units[0] : emp.m_units
+    const uId = unitData?.id || emp.unit_id
 
-    // Relaxed condition: Include employee if they were fetched in our assessment queries.
-    // If they were in empIds and we fetched something (main or sub), they should be here.
-    // We already filtered allEmployees down to reportEmployeeIds.
-    // JUST check if they have at least one record in assessmentDetails OR if they were part of the assessments fetch.
-    const hasAnyAssessment = assessmentDetails.length > 0 || allAssessments.some(a => a.employee_id === empId) || subAssessments.some(s => s.employee_id === empId);
+    // Check if employee has at least one assessment belonging to THIS unit
+    const hasAnyAssessment =
+      assessmentDetails.length > 0 ||
+      allAssessments.some((a: any) => a.employee_id === empId && (!uId || !a.m_kpi_indicators?.m_kpi_categories?.unit_id || a.m_kpi_indicators?.m_kpi_categories?.unit_id === uId)) ||
+      subAssessments.some((s: any) => s.employee_id === empId && (!uId || !s.m_kpi_indicators?.m_kpi_categories?.unit_id || s.m_kpi_indicators?.m_kpi_categories?.unit_id === uId))
 
     if (!hasAnyAssessment) continue
 
-    const unitData = Array.isArray(emp.m_units) ? emp.m_units[0] : emp.m_units
-    const uId = unitData?.id
     const unitName = unitData?.name || '-'
 
     // Period-aware unit proportion (respects locked period proportion snapshots)
@@ -1774,13 +1916,19 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     const getCatWeight = (cat: string) => {
       const detail = assessmentDetails.find((d: any) => d.category === cat)
       if (!detail) return 0
-      // Get from the category metadata in allAssessments
-      const catAss = allAssessments?.find((a: any) => a.employee_id === empId && a.m_kpi_indicators?.m_kpi_categories?.category === cat)
+      // Get from the category metadata in allAssessments scoped to this unit
+      const catAss = allAssessments?.find((a: any) =>
+        a.employee_id === empId &&
+        (!uId || a.m_kpi_indicators?.m_kpi_categories?.unit_id === uId) &&
+        a.m_kpi_indicators?.m_kpi_categories?.category === cat
+      )
       return parseFloat(catAss?.m_kpi_indicators?.m_kpi_categories?.weight_percentage) || 0
     }
 
     report.push({
       employee_id: empId,
+      unit_id: uId,
+      is_secondary_unit: Boolean(emp.is_secondary_unit),
       employee_code: emp.employee_code || '-',
       nik: mappedNik,
       employee_name: emp.full_name,
@@ -1796,6 +1944,8 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
           : (emp.employment_status || ((emp.employee_status === 'active' || emp.employee_status === 'ASN') ? 'ASN' : (emp.employee_status || 'BLUD'))),
       is_contract: Boolean(data.is_contract),
       contract_percentage: data.contract_percentage !== undefined ? data.contract_percentage : 100,
+      is_partial_duration: Boolean(data.is_partial_duration),
+      partial_duration_percentage: data.partial_duration_percentage !== undefined ? data.partial_duration_percentage : 100,
       tax_type: (emp.tax_type === 'gross' || emp.tax_type === 'Final') ? 'Final' : (emp.tax_type || 'TER'),
       pns_grade: (emp.pns_grade && emp.pns_grade !== 'null') ? emp.pns_grade : '-',
       tax_mechanism_used: taxMechanism,
@@ -1952,7 +2102,7 @@ async function saveRemunerasiHasil(supabase: any, period: string, netPool: numbe
  */
 async function generateKPIAchievementReport(supabase: any, period: string, unitId?: string, employeeId?: string, detailLevel?: string, revenueType: string = 'all') {
   // Fetch Assessment Data - minimal flat columns, join employees & KPI metadata in-memory (~70% less egress!)
-  const kpiSelectFields = `realization_value,target_value,achievement_percentage,employee_id,indicator_id`
+  const kpiSelectFields = `realization_value,target_value,achievement_percentage,score,employee_id,indicator_id,is_partial_duration,partial_duration_percentage`
   const kpiMeta = await getCachedKpiMetadata(supabase)
 
   const allEmpsMap = await getOrSetCache<Map<string, any>>('reports:m_employees_basic_map', 120_000, async () => {
@@ -2099,6 +2249,10 @@ async function generateKPIAchievementReport(supabase: any, period: string, unitI
       existing.sum_realization += Number(row.realization_value || 0)
       existing.sum_target_value += Number(row.target_value || row.m_kpi_indicators.target_value || 0)
       existing.sum_score += Number(row.score || 0)
+      if (row.is_partial_duration === true && !existing.is_partial_duration) {
+        existing.is_partial_duration = true
+        existing.partial_duration_percentage = row.partial_duration_percentage
+      }
     } else {
       mergedData.set(key, {
         category: row.m_kpi_indicators.m_kpi_categories?.category || '-',
@@ -2109,6 +2263,8 @@ async function generateKPIAchievementReport(supabase: any, period: string, unitI
         is_activity: isActivity,
         is_weighted: isWeightedCat && !isActivity,
         base_index_value: basicVal,
+        is_partial_duration: Boolean(row.is_partial_duration),
+        partial_duration_percentage: row.partial_duration_percentage !== null && row.partial_duration_percentage !== undefined ? Number(row.partial_duration_percentage) : 100,
         count: 1,
         sum_realization: Number(row.realization_value || 0),
         sum_target_value: Number(row.target_value || row.m_kpi_indicators.target_value || 0),
@@ -2122,6 +2278,7 @@ async function generateKPIAchievementReport(supabase: any, period: string, unitI
     const realization = Number((item.sum_realization / item.count).toFixed(2));
     const target = Number((item.sum_target_value / item.count).toFixed(2));
     const avgScore = Number((item.sum_score / item.count).toFixed(2));
+    const pdMultiplier = item.is_partial_duration ? (Math.max(0, Number(item.partial_duration_percentage ?? 100)) / 100) : 1;
 
     // Unify achievement logic with generateIncentiveReport: Target 0 means 100% achievement
     const achievement_percentage = target === 0 ? 100 : (realization / target) * 100;
@@ -2129,11 +2286,12 @@ async function generateKPIAchievementReport(supabase: any, period: string, unitI
     let score = 0;
     if (item.is_activity) {
       // Unify with incentive logic: value = score || (realization * base)
-      score = avgScore || (realization * (item.base_index_value || 0));
+      const rawActScore = avgScore || (realization * (item.base_index_value || 0));
+      score = rawActScore > 0 ? rawActScore * pdMultiplier : rawActScore;
     } else if (item.is_weighted) {
-      score = (achievement_percentage / 100) * item.weight;
+      score = ((achievement_percentage / 100) * item.weight) * pdMultiplier;
     } else {
-      score = achievement_percentage;
+      score = achievement_percentage * pdMultiplier;
     }
 
     const gap = realization - target;
@@ -2292,6 +2450,8 @@ async function generateEmployeeSlipReport(supabase: any, period: string, unitId?
       bank_account_holder: row.bank_account_holder,
       tax_status: row.tax_status || 'Non-PKP',
       employee_status: row.employee_status || '-',
+      is_partial_duration: Boolean(row.is_partial_duration),
+      partial_duration_percentage: row.partial_duration_percentage !== undefined ? row.partial_duration_percentage : 100,
       pns_grade: (row.pns_grade && row.pns_grade !== '-' && row.pns_grade !== 'null') ? row.pns_grade : '-',
       tax_type: row.tax_type || '-',
       p1_score: row.p1_score,
