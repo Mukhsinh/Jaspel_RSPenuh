@@ -1024,12 +1024,34 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
   let allAssessments = attachIndicatorMeta(rawMainAssessments)
   let subAssessments = attachSubMeta(rawSubAssessments)
 
-  const empUnitMap = new Map<string, { unitId: string; schemaMode: string }>()
+  const empUnitsMap = new Map<string, Array<{ unitId: string; schemaMode: string }>>()
+  const unitSchemaMap = new Map<string, string>()
   for (const emp of allEmployees || []) {
     const unitData = Array.isArray(emp.m_units) ? emp.m_units[0] : emp.m_units
     if (unitData?.id) {
-      empUnitMap.set(emp.id, { unitId: unitData.id, schemaMode: unitData.kpi_schema_mode })
+      unitSchemaMap.set(unitData.id, unitData.kpi_schema_mode)
+      const list = empUnitsMap.get(emp.id) || []
+      if (!list.some(u => u.unitId === unitData.id)) {
+        list.push({ unitId: unitData.id, schemaMode: unitData.kpi_schema_mode })
+      }
+      empUnitsMap.set(emp.id, list)
     }
+  }
+
+  // Helper: resolve unit & schemaMode for a specific (employee_id, indicator_id) pair.
+  // For single-unit reports / single-unit employees (units.length === 1), returns units[0] identically.
+  // For multi-unit employees in "Semua Unit" reports, matches the indicator's actual unit.
+  const resolveAssessmentUnitInfo = (empId: string, indicatorId: string) => {
+    const units = empUnitsMap.get(empId)
+    if (!units || units.length === 0) return null
+    if (units.length === 1) return units[0]
+    const indUnitId = kpiMeta.indicatorsMap.get(indicatorId)?.m_kpi_categories?.unit_id
+    if (indUnitId) {
+      const matched = units.find(u => u.unitId === indUnitId)
+      if (matched) return matched
+      return { unitId: indUnitId, schemaMode: unitSchemaMap.get(indUnitId) || 'same' }
+    }
+    return units[0]
   }
 
   // Bidirectional fallback between UMUM and BPJS:
@@ -1040,7 +1062,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
   const oppositeRevenue = revenueType === 'bpjs' ? 'umum' : revenueType === 'umum' ? 'bpjs' : null
 
   // Only fetch opposite revenue if at least one employee belongs to a non-'different' schema unit
-  const hasSameSchemaEmp = Array.from(empUnitMap.values()).some(u => u.schemaMode !== 'different')
+  const hasSameSchemaEmp = Array.from(empUnitsMap.values()).some(units => units.some(u => u.schemaMode !== 'different'))
 
   if (oppositeRevenue && allEmployees && allEmployees.length > 0 && hasSameSchemaEmp) {
     const [rawOppositeMain, rawOppositeSub] = await Promise.all([
@@ -1075,7 +1097,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
 
     // 1. Add main assessments from opposite revenue type if missing or if opposite has non-zero priority deduction
     for (const opp of oppositeMain) {
-      const uInfo = empUnitMap.get(opp.employee_id)
+      const uInfo = resolveAssessmentUnitInfo(opp.employee_id, opp.indicator_id)
       if (uInfo?.schemaMode === 'different') continue // Do not mix cross-revenue indicators for different schema units!
 
       const key = `${opp.employee_id}:${opp.indicator_id}`
@@ -1102,7 +1124,7 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
 
     // 2. Add sub assessments from opposite revenue type if missing or if opposite has non-zero realization
     for (const oppSub of oppositeSub) {
-      const uInfo = empUnitMap.get(oppSub.employee_id)
+      const uInfo = resolveAssessmentUnitInfo(oppSub.employee_id, oppSub.indicator_id)
       if (uInfo?.schemaMode === 'different') continue // Do not mix cross-revenue indicators for different schema units!
 
       const key = `${oppSub.employee_id}:${oppSub.indicator_id}:${oppSub.sub_indicator_id}`
@@ -1177,13 +1199,32 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     const preFilterSubCount = subAssessments.length
 
     allAssessments = allAssessments.filter((a: any) => {
-      const info = empUnitMap.get(a.employee_id)
-      if (!info) return true
+      const units = empUnitsMap.get(a.employee_id)
+      if (!units || units.length === 0) return true
 
       const targetRev = a.revenue_type || revenueType
-      const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
-      if (validSet.size > 0 && !validSet.has(a.indicator_id)) {
-        return false
+      if (units.length === 1) {
+        const info = units[0]
+        const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
+        if (validSet.size > 0 && !validSet.has(a.indicator_id)) {
+          return false
+        }
+      } else {
+        let hasAnyValidSet = false
+        let matchesAnyUnit = false
+        for (const info of units) {
+          const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
+          if (validSet.size > 0) {
+            hasAnyValidSet = true
+            if (validSet.has(a.indicator_id)) {
+              matchesAnyUnit = true
+              break
+            }
+          }
+        }
+        if (hasAnyValidSet && !matchesAnyUnit) {
+          return false
+        }
       }
 
       const isPriority = a.m_kpi_indicators?.calculation_method === 'priority'
@@ -1199,13 +1240,32 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
         return false
       }
 
-      const info = empUnitMap.get(s.employee_id)
-      if (!info) return true
+      const units = empUnitsMap.get(s.employee_id)
+      if (!units || units.length === 0) return true
 
       const targetRev = s.revenue_type || revenueType
-      const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
-      if (validSet.size > 0 && !validSet.has(s.indicator_id)) {
-        return false
+      if (units.length === 1) {
+        const info = units[0]
+        const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
+        if (validSet.size > 0 && !validSet.has(s.indicator_id)) {
+          return false
+        }
+      } else {
+        let hasAnyValidSet = false
+        let matchesAnyUnit = false
+        for (const info of units) {
+          const validSet = getActiveIndicatorSet(info.unitId, info.schemaMode, targetRev)
+          if (validSet.size > 0) {
+            hasAnyValidSet = true
+            if (validSet.has(s.indicator_id)) {
+              matchesAnyUnit = true
+              break
+            }
+          }
+        }
+        if (hasAnyValidSet && !matchesAnyUnit) {
+          return false
+        }
       }
 
       const isPriority = s.m_kpi_sub_indicators?.measurement_type === 'quantitative' || Math.abs(Number(s.realization_value || 0)) > 0
@@ -1225,9 +1285,14 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
 
   // Pre-compute medical status for sub-assessment workaround
   const empMedicalMap = new Map<string, boolean>()
+  const unitMedicalMap = new Map<string, boolean>()
   for (const emp of allEmployees) {
     const unitData = Array.isArray(emp.m_units) ? emp.m_units[0] : emp.m_units
-    empMedicalMap.set(emp.id, isMedicalUnit(unitData?.id, unitData?.name))
+    const isMed = isMedicalUnit(unitData?.id, unitData?.name)
+    empMedicalMap.set(emp.id, isMed)
+    if (unitData?.id) {
+      unitMedicalMap.set(unitData.id, isMed)
+    }
   }
 
   // Deduplicate sub-assessments by employee_id + indicator_id + sub_indicator_id
@@ -1257,7 +1322,11 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
   for (const sub of cleanSubAssessments) {
     const key = `${sub.employee_id}:${sub.indicator_id}`
     const existing = subScoreMap.get(key)
-    const isMed = empMedicalMap.get(sub.employee_id) || false
+    const subUnits = empUnitsMap.get(sub.employee_id)
+    const subIndUnitId = kpiMeta.indicatorsMap.get(sub.indicator_id)?.m_kpi_categories?.unit_id
+    const isMed = (subUnits && subUnits.length > 1 && subIndUnitId && unitMedicalMap.has(subIndUnitId))
+      ? (unitMedicalMap.get(subIndUnitId) || false)
+      : (empMedicalMap.get(sub.employee_id) || false)
 
     let effectiveScore = Number(sub.score || 0)
 
@@ -1354,7 +1423,8 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
         const belongsToUnit = !catUnit || !uId || catUnit === uId
         if (!belongsToUnit || (cat !== targetCat && !cat.startsWith(targetCat))) return false
 
-        const uInfo = empUnitMap.get(empId)
+        const empUnitList = empUnitsMap.get(empId)
+        const uInfo = (uId && empUnitList?.find(u => u.unitId === uId)) || empUnitList?.[0]
         if (uInfo?.schemaMode === 'different') {
           const catRev = catObj?.revenue_type
           if (catRev && catRev !== 'all' && catRev !== revenueType) {
@@ -1852,7 +1922,11 @@ async function generateIncentiveReport(supabase: any, period: string, unitId?: s
     const hasAnyAssessment =
       assessmentDetails.length > 0 ||
       allAssessments.some((a: any) => a.employee_id === empId && (!uId || !a.m_kpi_indicators?.m_kpi_categories?.unit_id || a.m_kpi_indicators?.m_kpi_categories?.unit_id === uId)) ||
-      subAssessments.some((s: any) => s.employee_id === empId && (!uId || !s.m_kpi_indicators?.m_kpi_categories?.unit_id || s.m_kpi_indicators?.m_kpi_categories?.unit_id === uId))
+      subAssessments.some((s: any) => {
+        if (s.employee_id !== empId) return false
+        const subUnitId = s.m_kpi_indicators?.m_kpi_categories?.unit_id || kpiMeta.indicatorsMap.get(s.indicator_id)?.m_kpi_categories?.unit_id
+        return !uId || !subUnitId || subUnitId === uId
+      })
 
     if (!hasAnyAssessment) continue
 
